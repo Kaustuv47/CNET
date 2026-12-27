@@ -1,0 +1,43 @@
+menu "CNET Backbone"
+
+config CNET_NODE_NAME
+    string "Node name (empty = esp32-<mac>)"
+    default ""
+
+choice CNET_AUTH_MODE
+    prompt "Authentication mode"
+    default CNET_AUTH_MODE_PSK
+
+config CNET_AUTH_MODE_PSK
+    bool "Pre-shared key (AES-GCM + HMAC-SHA256)"
+
+config CNET_AUTH_MODE_NONE
+    bool "None (bench / development only)"
+
+endchoice
+
+config CNET_PSK_HEX
+    string "Pre-shared key (hex, up to 64 hex chars / 32 bytes)"
+    depends on CNET_AUTH_MODE_PSK
+    default "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+config CNET_EXPORT_PAIRED
+    string "Abilities exported to paired peers (comma-separated, '*' for all)"
+    default "*"
+
+config CNET_TASK_STACK
+    int "Core task stack size (bytes)"
+    range 4096 16384
+    default 6144
+
+config CNET_TASK_PRIO
+    int "Core task priority"
+    range 1 20
+    default 5
+
+config CNET_MAX_FRAME
+    int "Maximum wire frame size (bytes)"
+    range 128 16384
+    default 512
+
+endmenu

@@ -1,0 +1,160 @@
+/* cnet_config.h - protocol constants (normative) and per-profile limits.
+ * Build with exactly one of -DCNET_PROFILE_LITE or -DCNET_PROFILE_FULL.
+ * Limits may be overridden with -D or Kconfig (each is wrapped in #ifndef). */
+#ifndef CNET_CONFIG_H
+#define CNET_CONFIG_H
+
+#include <stdint.h>
+
+#if defined(CNET_PROFILE_LITE) && defined(CNET_PROFILE_FULL)
+#error "Define exactly one of CNET_PROFILE_LITE or CNET_PROFILE_FULL"
+#elif !defined(CNET_PROFILE_LITE) && !defined(CNET_PROFILE_FULL)
+#error "Define one of CNET_PROFILE_LITE or CNET_PROFILE_FULL"
+#endif
+
+/* ---------- protocol constants (do not change without a version bump) ---------- */
+#define CNET_PROTO_VERSION     1
+#define CNET_WIRE_VERSION      1
+#define CNET_ABI_VERSION       1
+
+#define CNET_NODE_ID_LEN       8
+#define CNET_NONCE_LEN         16
+#define CNET_HASH_LEN          8
+#define CNET_HDR_SIZE          10
+#define CNET_TAG_SIZE          16
+#define CNET_AEAD_KEY_LEN      16
+#define CNET_AEAD_IV_LEN       4
+#define CNET_AEAD_NONCE_LEN    12
+#define CNET_MAC_LEN           32
+
+#define CNET_NAME_MAX          24      /* node name, without NUL */
+#define CNET_ABIL_NAME_MAX     31      /* ability name, without NUL */
+#define CNET_OP_NAME_MAX       15      /* operation name, without NUL */
+#define CNET_PSK_MAX           32
+#define CNET_MAX_INST_RANGES   8
+
+#define CNET_PROFILE_ID_LITE   0       /* value of HELLO key 4 */
+#define CNET_PROFILE_ID_FULL   1
+
+#define CNET_FEAT_ENC          0x01u   /* HELLO feature bits */
+#define CNET_FEAT_UPDATE       0x02u
+#define CNET_FEAT_EVENTS       0x04u
+
+#define CNET_AUTH_NONE         0x01u   /* HELLO auth_modes bitmap and AUTH mode value */
+#define CNET_AUTH_PSK          0x02u
+
+#define CNET_PLUGIN_ENTRY_SYMBOL "cnet_plugin_entry"
+
+/* ---------- timing defaults ---------- */
+#ifndef CNET_HANDSHAKE_TIMEOUT_MS
+#define CNET_HANDSHAKE_TIMEOUT_MS 5000u
+#endif
+#ifndef CNET_KEEPALIVE_MS
+#define CNET_KEEPALIVE_MS         2000u
+#endif
+#ifndef CNET_MISSED_PONGS_MAX
+#define CNET_MISSED_PONGS_MAX     3u
+#endif
+#ifndef CNET_DEFAULT_DEADLINE_MS
+#define CNET_DEFAULT_DEADLINE_MS  1000u   /* used when a CALL carries deadline_ms == 0 */
+#endif
+#ifndef CNET_MAX_DEADLINE_MS
+#define CNET_MAX_DEADLINE_MS      60000u
+#endif
+#ifndef CNET_TICK_MS
+#define CNET_TICK_MS              50u     /* session housekeeping period */
+#endif
+
+/* ---------- per-profile limits ---------- */
+#ifdef CNET_PROFILE_LITE
+#  define CNET_PROFILE_ID              CNET_PROFILE_ID_LITE
+#  ifndef CNET_MAX_FRAME
+#    define CNET_MAX_FRAME             512     /* max total frame bytes on the wire */
+#  endif
+#  ifndef CNET_MAX_SESSIONS
+#    define CNET_MAX_SESSIONS          4
+#  endif
+#  ifndef CNET_MAX_CALLS
+#    define CNET_MAX_CALLS             8       /* per direction, per session */
+#  endif
+#  ifndef CNET_MAX_LOCAL_ABILITIES
+#    define CNET_MAX_LOCAL_ABILITIES   8
+#  endif
+#  ifndef CNET_MAX_PEER_ABILITIES
+#    define CNET_MAX_PEER_ABILITIES    8       /* per session */
+#  endif
+#  ifndef CNET_MAX_PEER_OPS
+#    define CNET_MAX_PEER_OPS          8       /* per peer ability */
+#  endif
+#  ifndef CNET_MAX_PLUGINS
+#    define CNET_MAX_PLUGINS           8
+#  endif
+#  ifndef CNET_MAX_LINKS
+#    define CNET_MAX_LINKS             2
+#  endif
+#  ifndef CNET_MAX_KNOWN_PEERS
+#    define CNET_MAX_KNOWN_PEERS       4
+#  endif
+#  ifndef CNET_MAX_TIMERS
+#    define CNET_MAX_TIMERS            32
+#  endif
+#  ifndef CNET_EVENT_QUEUE_DEPTH
+#    define CNET_EVENT_QUEUE_DEPTH     32
+#  endif
+#  ifndef CNET_BLK_COUNT
+#    define CNET_BLK_COUNT             16
+#  endif
+#  ifndef CNET_KEEP_PEER_DESC
+#    define CNET_KEEP_PEER_DESC        0       /* LITE does not store raw peer descriptors */
+#  endif
+#else /* FULL */
+#  define CNET_PROFILE_ID              CNET_PROFILE_ID_FULL
+#  ifndef CNET_MAX_FRAME
+#    define CNET_MAX_FRAME             16384
+#  endif
+#  ifndef CNET_MAX_SESSIONS
+#    define CNET_MAX_SESSIONS          64
+#  endif
+#  ifndef CNET_MAX_CALLS
+#    define CNET_MAX_CALLS             64
+#  endif
+#  ifndef CNET_MAX_LOCAL_ABILITIES
+#    define CNET_MAX_LOCAL_ABILITIES   32      /* hard ceiling: export masks are uint32_t */
+#  endif
+#  ifndef CNET_MAX_PEER_ABILITIES
+#    define CNET_MAX_PEER_ABILITIES    32
+#  endif
+#  ifndef CNET_MAX_PEER_OPS
+#    define CNET_MAX_PEER_OPS          32
+#  endif
+#  ifndef CNET_MAX_PLUGINS
+#    define CNET_MAX_PLUGINS           32
+#  endif
+#  ifndef CNET_MAX_LINKS
+#    define CNET_MAX_LINKS             8
+#  endif
+#  ifndef CNET_MAX_KNOWN_PEERS
+#    define CNET_MAX_KNOWN_PEERS       64
+#  endif
+#  ifndef CNET_MAX_TIMERS
+#    define CNET_MAX_TIMERS            256
+#  endif
+#  ifndef CNET_EVENT_QUEUE_DEPTH
+#    define CNET_EVENT_QUEUE_DEPTH     1024
+#  endif
+#  ifndef CNET_BLK_COUNT
+#    define CNET_BLK_COUNT             256
+#  endif
+#  ifndef CNET_KEEP_PEER_DESC
+#    define CNET_KEEP_PEER_DESC        1
+#  endif
+#endif
+
+/* ---------- derived ---------- */
+#define CNET_MAX_PAYLOAD   (CNET_MAX_FRAME - CNET_HDR_SIZE - CNET_TAG_SIZE)
+#define CNET_BLK_SIZE      CNET_MAX_PAYLOAD
+
+_Static_assert(CNET_MAX_LOCAL_ABILITIES <= 32, "export masks are uint32_t");
+_Static_assert(CNET_MAX_PAYLOAD > 128 && CNET_MAX_PAYLOAD <= 65535, "payload length is a u16");
+
+#endif /* CNET_CONFIG_H */

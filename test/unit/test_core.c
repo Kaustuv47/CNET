@@ -1,0 +1,347 @@
+#include "unity.h"
+#include "cnet/cnet_core.h"
+#include "cnet_pal_sim.h"
+#include "testfix.h"
+
+#include <string.h>
+
+void setUp(void)
+{
+    cnet_pal_sim_reset();
+}
+
+void tearDown(void) {}
+
+static const char *cfg_esp32(void *u, const char *k)
+{
+    (void)u;
+    if (strcmp(k, "testfix.set") == 0) {
+        return "esp32";
+    }
+    return NULL;
+}
+
+static const char *cfg_mac(void *u, const char *k)
+{
+    (void)u;
+    if (strcmp(k, "testfix.set") == 0) {
+        return "mac";
+    }
+    return NULL;
+}
+
+/* ---- start order spy + quarantine ---- */
+static char s_order[16];
+static int  s_order_len = 0;
+
+static cnet_status spy1_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)ctx;
+    (void)h;
+    (void)st;
+    s_order[s_order_len++] = '1';
+    return CNET_OK;
+}
+static cnet_status spy1_start(void *st)
+{
+    (void)st;
+    s_order[s_order_len++] = 'A';
+    return CNET_OK;
+}
+static void spy1_stop(void *st)
+{
+    (void)st;
+    s_order[s_order_len++] = 'x';
+}
+
+static cnet_status spy2_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)ctx;
+    (void)h;
+    (void)st;
+    s_order[s_order_len++] = '2';
+    return CNET_OK;
+}
+static cnet_status spy2_start(void *st)
+{
+    (void)st;
+    s_order[s_order_len++] = 'B';
+    return CNET_OK;
+}
+static void spy2_stop(void *st)
+{
+    (void)st;
+    s_order[s_order_len++] = 'y';
+}
+
+static cnet_status bad_op(cnet_ctx *c, void *u, const cnet_call *call, cnet_args *a, cnet_reply *r)
+{
+    (void)c;
+    (void)u;
+    (void)call;
+    (void)a;
+    (void)r;
+    return CNET_OK;
+}
+static const cnet_op s_quarantine_ops[] = {{1, "op", "", "", 0, bad_op}};
+static const cnet_ability s_quarantine_abil = {"cnet.quarantined", 1, 0, "", s_quarantine_ops, 1, NULL, 0, NULL, 0};
+
+static cnet_status fail_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    (void)h->ability_register(ctx, &s_quarantine_abil, NULL, NULL);
+    return CNET_E_IO;
+}
+
+static cnet_status link_spy_open(cnet_link *l, void *u)
+{
+    (void)l;
+    (void)u;
+    s_order[s_order_len++] = 'L';
+    return CNET_OK;
+}
+static cnet_status link_spy_connect(cnet_link *l, void *u, const cnet_addr *p)
+{
+    (void)l;
+    (void)u;
+    (void)p;
+    return CNET_OK;
+}
+static cnet_status link_spy_send(void *c, const uint8_t *d, size_t n)
+{
+    (void)c;
+    (void)d;
+    (void)n;
+    return CNET_OK;
+}
+static void link_spy_disc(void *c) { (void)c; }
+
+static const cnet_link_ops s_link_spy_ops = {
+    sizeof(cnet_link_ops), "spy", link_spy_open, NULL, link_spy_connect, link_spy_send, link_spy_disc, NULL
+};
+
+static cnet_status spy_link_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    return h->link_register(ctx, &s_link_spy_ops, NULL, NULL);
+}
+
+static void test_start_order_and_quarantine(void)
+{
+    memset(s_order, 0, sizeof(s_order));
+    s_order_len = 0;
+
+    static const cnet_plugin p_spy1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "spy1", "1.0", spy1_init, spy1_start, spy1_stop, NULL};
+    static const cnet_plugin p_fail = {CNET_ABI_VERSION, sizeof(cnet_plugin), "fail", "1.0", fail_init, NULL, NULL, NULL};
+    static const cnet_plugin p_bad_abi = {99u, sizeof(cnet_plugin), "badabi", "1.0", spy1_init, NULL, NULL, NULL};
+    static const cnet_plugin p_spy2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "spy2", "1.0", spy2_init, spy2_start, spy2_stop, NULL};
+    static const cnet_plugin p_link = {CNET_ABI_VERSION, sizeof(cnet_plugin), "linkspy", "1.0", spy_link_init, NULL, NULL, NULL};
+
+    const cnet_plugin *tbl[] = {&p_spy1, &p_fail, &p_bad_abi, &p_spy2, &p_link, NULL};
+
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_plugins = tbl;
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+    /* All inits ('1','2'), then all starts ('A','B'), then link.open ('L') */
+    TEST_ASSERT_EQUAL_STRING("12ABL", s_order);
+    TEST_ASSERT_NULL(cnet_abil_by_name(&core.abil, "cnet.quarantined"));
+    TEST_ASSERT_EQUAL_INT(CNET_E_TIMEOUT, cnet_core_step(&core, 0u));
+
+    cnet_core_deinit(&core);
+    /* Reverse stop order: y then x */
+    TEST_ASSERT_EQUAL_STRING("12ABLyx", s_order);
+}
+
+static void test_testfix_freeze_aids(void)
+{
+    const cnet_plugin *tbl[] = {cnet_plugin_entry_testfix(), NULL};
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_plugins = tbl;
+    cfg.cfg_get = cfg_esp32;
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+    TEST_ASSERT_EQUAL_UINT16(1, cnet_abil_by_name(&core.abil, "cnet.bluetooth")->aid);
+    TEST_ASSERT_EQUAL_UINT16(2, cnet_abil_by_name(&core.abil, "cnet.gpio")->aid);
+    TEST_ASSERT_EQUAL_UINT16(3, cnet_abil_by_name(&core.abil, "cnet.wifi")->aid);
+    cnet_core_deinit(&core);
+
+    cfg.cfg_get = cfg_mac;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+    TEST_ASSERT_EQUAL_UINT16(1, cnet_abil_by_name(&core.abil, "cnet.bluetooth")->aid);
+    TEST_ASSERT_EQUAL_UINT16(2, cnet_abil_by_name(&core.abil, "cnet.fs")->aid);
+    TEST_ASSERT_EQUAL_UINT16(3, cnet_abil_by_name(&core.abil, "cnet.wifi")->aid);
+    cnet_core_deinit(&core);
+}
+
+static void test_queue_full_and_pool_accounting(void)
+{
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+
+    size_t avail_before = cnet_pool_available();
+    cnet_link dummy_link = {&core, &s_link_spy_ops, NULL, 0, true};
+    int dummy_conn = 1;
+    uint8_t byte = 0xAA;
+
+    for (size_t i = 0; i < CNET_EVENT_QUEUE_DEPTH; i++) {
+        cnet_status st = core.host.link_rx(&dummy_link, &dummy_conn, &byte, 1u);
+        if (st == CNET_E_BUSY) {
+            break;
+        }
+        TEST_ASSERT_EQUAL_INT(CNET_OK, st);
+    }
+    /* Next one must be E_BUSY (either pool or queue full) */
+    TEST_ASSERT_EQUAL_INT(CNET_E_BUSY, core.host.link_rx(&dummy_link, &dummy_conn, &byte, 1u));
+    /* n > CNET_BLK_SIZE -> E_INVAL */
+    TEST_ASSERT_EQUAL_INT(CNET_E_INVAL, core.host.link_rx(&dummy_link, &dummy_conn, &byte, CNET_BLK_SIZE + 1u));
+
+    cnet_core_deinit(&core);
+    TEST_ASSERT_EQUAL_size_t(avail_before, cnet_pool_available());
+}
+
+/* ---- backoff + tie-break ---- */
+static uint32_t s_connect_times[16];
+static int      s_connect_count = 0;
+
+static cnet_status bk_open(cnet_link *l, void *u) { (void)l; (void)u; return CNET_OK; }
+static cnet_status bk_connect(cnet_link *l, void *u, const cnet_addr *p)
+{
+    (void)l;
+    (void)u;
+    (void)p;
+    if (s_connect_count < 16) {
+        s_connect_times[s_connect_count++] = cnet_pal_now_ms();
+    }
+    return CNET_E_BUSY;
+}
+static const cnet_link_ops s_bk_ops = {
+    sizeof(cnet_link_ops), "bk", bk_open, NULL, bk_connect, link_spy_send, link_spy_disc, NULL
+};
+static cnet_status bk_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    return h->link_register(ctx, &s_bk_ops, NULL, NULL);
+}
+
+static void test_known_backoff_and_tiebreak(void)
+{
+    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), "bk", "1.0", bk_init, NULL, NULL, NULL};
+    const cnet_plugin *tbl[] = {&p_bk, NULL};
+
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_plugins = tbl;
+    memset(cfg.node_id, 0x50, CNET_NODE_ID_LEN);
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+
+    s_connect_count = 0;
+    /* Peer with SMALLER node_id -> we must NOT initiate */
+    cnet_addr smaller = {0};
+    smaller.kind = 1;
+    smaller.len = 6;
+    smaller.bytes[0] = 1;
+    smaller.has_node_id = true;
+    memset(smaller.node_id, 0x10, CNET_NODE_ID_LEN);
+    core.host.link_peer_found(&core.links[0], &smaller);
+
+    /* Peer with SAME node_id -> ignored */
+    cnet_addr self_a = smaller;
+    self_a.bytes[0] = 2;
+    memset(self_a.node_id, 0x50, CNET_NODE_ID_LEN);
+    core.host.link_peer_found(&core.links[0], &self_a);
+
+    /* Peer with LARGER node_id -> we initiate with backoff 1s, 2s, 4s, 8s, 16s, 30s, 30s */
+    cnet_addr larger = smaller;
+    larger.bytes[0] = 3;
+    memset(larger.node_id, 0x90, CNET_NODE_ID_LEN);
+    core.host.link_peer_found(&core.links[0], &larger);
+
+    /* Advance 100s in 50ms steps */
+    for (int step = 0; step < 2000; step++) {
+        (void)cnet_core_step(&core, 0u);
+        cnet_pal_sim_advance(50u);
+    }
+
+    TEST_ASSERT_TRUE(s_connect_count >= 7);
+    /* Connect attempts at: ~50ms (first tick), +1000, +2000, +4000, +8000, +16000, +30000 */
+    TEST_ASSERT_UINT32_WITHIN(50u, 1000u, s_connect_times[1] - s_connect_times[0]);
+    TEST_ASSERT_UINT32_WITHIN(50u, 2000u, s_connect_times[2] - s_connect_times[1]);
+    TEST_ASSERT_UINT32_WITHIN(50u, 4000u, s_connect_times[3] - s_connect_times[2]);
+    TEST_ASSERT_UINT32_WITHIN(50u, 8000u, s_connect_times[4] - s_connect_times[3]);
+    TEST_ASSERT_UINT32_WITHIN(50u, 16000u, s_connect_times[5] - s_connect_times[4]);
+    TEST_ASSERT_UINT32_WITHIN(50u, 30000u, s_connect_times[6] - s_connect_times[5]);
+
+    cnet_core_deinit(&core);
+}
+
+static void test_known_pinned_survives_mdns_and_lost(void)
+{
+    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), "bk", "1.0", bk_init, NULL, NULL, NULL};
+    const cnet_plugin *tbl[] = {&p_bk, NULL};
+
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_plugins = tbl;
+    memset(cfg.node_id, 0x50, CNET_NODE_ID_LEN);
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+
+    s_connect_count = 0;
+    cnet_addr static_peer = {0};
+    static_peer.kind = 1;
+    static_peer.len = 6;
+    static_peer.bytes[0] = 192;
+    static_peer.bytes[1] = 168;
+    static_peer.bytes[2] = 1;
+    static_peer.bytes[3] = 6;
+    static_peer.has_node_id = false;
+    core.host.link_peer_found(&core.links[0], &static_peer);
+    (void)cnet_core_step(&core, 0u);
+    cnet_pal_sim_advance(50u);
+    (void)cnet_core_step(&core, 0u);
+    TEST_ASSERT_EQUAL_INT(1, s_connect_count);
+
+    /* Same IP:port discovered via mDNS with smaller node_id, then lost via mDNS expiry */
+    cnet_addr mdns_peer = static_peer;
+    mdns_peer.has_node_id = true;
+    memset(mdns_peer.node_id, 0x10, CNET_NODE_ID_LEN);
+    core.host.link_peer_found(&core.links[0], &mdns_peer);
+    (void)cnet_core_step(&core, 0u);
+    core.host.link_peer_lost(&core.links[0], &mdns_peer);
+    (void)cnet_core_step(&core, 0u);
+
+    for (int step = 0; step < 100; step++) {
+        (void)cnet_core_step(&core, 0u);
+        cnet_pal_sim_advance(50u);
+    }
+    TEST_ASSERT_TRUE(s_connect_count >= 3);
+
+    cnet_core_deinit(&core);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_start_order_and_quarantine);
+    RUN_TEST(test_testfix_freeze_aids);
+    RUN_TEST(test_queue_full_and_pool_accounting);
+    RUN_TEST(test_known_backoff_and_tiebreak);
+    RUN_TEST(test_known_pinned_survives_mdns_and_lost);
+    return UNITY_END();
+}

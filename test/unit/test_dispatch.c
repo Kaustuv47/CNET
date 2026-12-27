@@ -1,0 +1,1026 @@
+#include "unity.h"
+#include "golden.h"
+#include "cnet/cnet_core.h"
+#include "cnet_pal_sim.h"
+#include "sim_link.h"
+#include "testfix.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char s_tmpdir[128];
+
+void setUp(void)
+{
+    cnet_pal_sim_reset();
+    snprintf(s_tmpdir, sizeof(s_tmpdir), "/tmp/cnet_disp_%d", (int)getpid());
+    setenv("CNET_DATA_DIR", s_tmpdir, 1);
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", s_tmpdir);
+    (void)system(cmd);
+}
+
+void tearDown(void)
+{
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", s_tmpdir);
+    (void)system(cmd);
+}
+
+/* ---------------- helper callbacks & fixture plugin ---------------- */
+
+typedef struct call_rec {
+    bool        done;
+    cnet_status st;
+    uint8_t     res[CNET_MAX_PAYLOAD];
+    size_t      res_len;
+    int         count;
+} call_rec;
+
+static void on_call_res(void *user, cnet_status st, const uint8_t *results, size_t n)
+{
+    call_rec *r = (call_rec *)user;
+    r->done = true;
+    r->st = st;
+    r->count++;
+    if (results && n > 0u && n <= sizeof(r->res)) {
+        memcpy(r->res, results, n);
+        r->res_len = n;
+    } else {
+        r->res_len = 0u;
+    }
+}
+
+typedef struct ev_rec {
+    int      count;
+    uint16_t aid;
+    uint16_t inst;
+    uint8_t  ev_id;
+    uint8_t  fields[128];
+    size_t   fields_len;
+    uint64_t ts_us;
+} ev_rec;
+
+static void on_event_rx(void *user, const cnet_session *s, uint16_t aid, uint16_t inst,
+                        uint8_t ev_id, const uint8_t *fields, size_t n, uint64_t ts_us)
+{
+    (void)s;
+    ev_rec *er = (ev_rec *)user;
+    er->count++;
+    er->aid = aid;
+    er->inst = inst;
+    er->ev_id = ev_id;
+    er->ts_us = ts_us;
+    if (fields && n > 0u && n <= sizeof(er->fields)) {
+        memcpy(er->fields, fields, n);
+        er->fields_len = n;
+    }
+}
+
+typedef struct tap_frames {
+    uint8_t a_frames[16][512];
+    size_t  a_lens[16];
+    size_t  n_a;
+    uint8_t b_frames[16][512];
+    size_t  b_lens[16];
+    size_t  n_b;
+    int     reply_count;
+} tap_frames;
+
+static void tap_cb(void *u, bool from_a, const uint8_t *frame, size_t n)
+{
+    tap_frames *tf = (tap_frames *)u;
+    if (from_a && tf->n_a < 16u && n <= 512u) {
+        memcpy(tf->a_frames[tf->n_a], frame, n);
+        tf->a_lens[tf->n_a++] = n;
+    } else if (!from_a && tf->n_b < 16u && n <= 512u) {
+        memcpy(tf->b_frames[tf->n_b], frame, n);
+        tf->b_lens[tf->n_b++] = n;
+    }
+    if (n >= CNET_HDR_SIZE && frame[1] == CNET_T_REPLY) {
+        tf->reply_count++;
+    }
+}
+
+typedef struct disp_state {
+    cnet_ctx        *ctx;
+    const cnet_host *host;
+    cnet_abil_h     *abil;
+    cnet_abil_h     *gone_abil;
+    int              blocking_runs;
+    bool             should_unregister;
+} disp_state;
+
+static disp_state *s_last_disp = NULL;
+
+static cnet_status op_echo_types(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                 cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)call;
+    uint64_t u64 = 0;
+    int32_t i32 = 0;
+    bool bv = false;
+    double dv = 0.0;
+    const char *sv = NULL;
+    size_t sn = 0;
+    const uint8_t *bp = NULL;
+    size_t bn = 0;
+    uint16_t opt = 77u;
+
+    if (cnet_arg_u64(args, &u64) != CNET_OK ||
+        cnet_arg_i32(args, &i32) != CNET_OK ||
+        cnet_arg_bool(args, &bv) != CNET_OK ||
+        cnet_arg_f64(args, &dv) != CNET_OK ||
+        cnet_arg_str(args, &sv, &sn) != CNET_OK ||
+        cnet_arg_bytes(args, &bp, &bn) != CNET_OK ||
+        cnet_arg_u16_opt(args, &opt) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    if (cnet_args_remaining(args) != 0u) {
+        return CNET_E_ARGS;
+    }
+
+    (void)cnet_reply_u64(reply, u64);
+    (void)cnet_reply_i32(reply, i32);
+    (void)cnet_reply_bool(reply, bv);
+    (void)cnet_reply_f64(reply, dv);
+    (void)cnet_reply_str(reply, sv, sn);
+    (void)cnet_reply_bytes(reply, bp, bn);
+    return cnet_reply_u16(reply, opt);
+}
+
+static cnet_status op_return_status(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                    cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)call;
+    (void)reply;
+    int32_t code = 0;
+    if (cnet_arg_i32(args, &code) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    return (cnet_status)code;
+}
+
+static cnet_status op_slow_overrun(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                   cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)args;
+    cnet_pal_sim_advance(call->deadline_ms + 50u);
+    return cnet_reply_u8(reply, 1u);
+}
+
+static cnet_status op_overflow_reply(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                     cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)call;
+    uint8_t mode = 0u;
+    if (cnet_arg_u8(args, &mode) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    size_t sp = cnet_reply_space(reply);
+    static uint8_t blob[20000];
+    memset(blob, 0x5Au, sizeof(blob));
+    if (mode == 0u) {
+        size_t over = (sp + 64u < sizeof(blob)) ? (sp + 64u) : sizeof(blob);
+        cnet_status st = cnet_reply_bytes(reply, blob, over);
+        return st;
+    }
+    /* Exact space() fits! */
+    return cnet_reply_bytes(reply, blob, sp);
+}
+
+static cnet_status op_blocking_echo(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                    cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)call;
+    disp_state *ds = (disp_state *)user;
+    if (ds) {
+        ds->blocking_runs++;
+    }
+    uint32_t val = 0u;
+    if (cnet_arg_u32(args, &val) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    return cnet_reply_u32(reply, val + 100u);
+}
+
+static cnet_status op_emit_ev(cnet_ctx *ctx, void *user, const cnet_call *call,
+                              cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)reply;
+    disp_state *ds = (disp_state *)user;
+    uint16_t target_sess = 0u;
+    if (cnet_arg_u16(args, &target_sess) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    uint8_t fields[4] = {0x81u, 0x18u, 0x2Au}; /* [42] */
+    return ds->host->emit_event(ds->ctx, ds->abil, target_sess, call->instance,
+                                1u, fields, 3u, ds->host->now_us());
+}
+
+static cnet_status op_gone_noop(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)call;
+    (void)args;
+    (void)reply;
+    return CNET_OK;
+}
+
+static const cnet_op s_disp_ops[] = {
+    {1u, "echo_types", "u:u64,i:i32,b:bool,f:f64,s:str,p:bytes,o:u16?", "", 0u, op_echo_types},
+    {2u, "ret_status", "code:i32", "", 0u, op_return_status},
+    {3u, "overrun", "", "v:u8", 0u, op_slow_overrun},
+    {4u, "overflow", "mode:u8", "b:bytes", 0u, op_overflow_reply},
+    {5u, "blk_echo", "v:u32", "v:u32", CNET_OPF_BLOCKING, op_blocking_echo},
+    {6u, "mutate", "code:i32", "", CNET_OPF_MUTATING, op_return_status},
+    {7u, "emit", "sess:u16", "", 0u, op_emit_ev},
+};
+
+static const cnet_evdef s_disp_evs[] = {
+    {1u, "ping_ev", "v:u8"},
+};
+
+static const cnet_ability s_disp_abil = {
+    "test.disp", 1u, 2u, "1-3", s_disp_ops, 7u, s_disp_evs, 1u, NULL, 0u
+};
+
+static const cnet_op s_gone_ops[] = {
+    {1u, "noop", "", "", 0u, op_gone_noop},
+};
+static const cnet_ability s_gone_abil = {
+    "test.gone", 1u, 0u, "", s_gone_ops, 1u, NULL, 0u, NULL, 0u
+};
+
+static cnet_status disp_plug_init(cnet_ctx *ctx, const cnet_host *host, void **state)
+{
+    disp_state *ds = (disp_state *)calloc(1u, sizeof(*ds));
+    if (!ds) {
+        return CNET_E_NOMEM;
+    }
+    ds->ctx = ctx;
+    ds->host = host;
+    cnet_status st = host->ability_register(ctx, &s_disp_abil, ds, &ds->abil);
+    if (st != CNET_OK) {
+        free(ds);
+        return st;
+    }
+    st = host->ability_register(ctx, &s_gone_abil, ds, &ds->gone_abil);
+    if (st != CNET_OK) {
+        free(ds);
+        return st;
+    }
+    s_last_disp = ds;
+    *state = ds;
+    return CNET_OK;
+}
+
+static void disp_plug_stop(void *state)
+{
+    if (s_last_disp == state) {
+        s_last_disp = NULL;
+    }
+    free(state);
+}
+
+static const cnet_plugin s_disp_plugin = {
+    CNET_ABI_VERSION,
+    sizeof(cnet_plugin),
+    "disp_test",
+    "1.0.0",
+    disp_plug_init,
+    NULL,
+    disp_plug_stop,
+    NULL
+};
+
+/* ---------------- helpers ---------------- */
+
+static const char *cfg_mac_fn(void *u, const char *k)
+{
+    (void)u;
+    if (strcmp(k, "testfix.set") == 0) {
+        return "mac";
+    }
+    return NULL;
+}
+
+static const char *cfg_esp_fn(void *u, const char *k)
+{
+    (void)u;
+    if (strcmp(k, "testfix.set") == 0) {
+        return "esp32";
+    }
+    return NULL;
+}
+
+static void pump_all(cnet_core *a, cnet_core *b, sim_link_pair *pair)
+{
+    for (int i = 0; i < 64; i++) {
+        cnet_pal_sim_run_workers();
+        bool p = sim_link_pump(pair);
+        cnet_status sa = cnet_core_step(a, 0u);
+        p |= sim_link_pump(pair);
+        cnet_status sb = cnet_core_step(b, 0u);
+        if (!p && sa == CNET_E_TIMEOUT && sb == CNET_E_TIMEOUT &&
+            pair->conns[0].rx_count == 0u && pair->conns[1].rx_count == 0u) {
+            break;
+        }
+    }
+}
+
+static void pump_steps_no_workers(cnet_core *a, cnet_core *b, sim_link_pair *pair)
+{
+    for (int i = 0; i < 32; i++) {
+        (void)sim_link_pump(pair);
+        (void)cnet_core_step(a, 0u);
+        (void)sim_link_pump(pair);
+        (void)cnet_core_step(b, 0u);
+    }
+}
+
+/* ---------------- tests ---------------- */
+
+#if CNET_MAX_FRAME >= 16384u
+static void test_call_reply_golden_transcript_exact(void)
+{
+    uint8_t psk[32], id_i[8], id_r[8], n_i[16], n_r[16];
+    size_t len = 0u;
+    TEST_ASSERT_TRUE(golden_get("psk", psk, sizeof(psk), &len) && len == 32u);
+    TEST_ASSERT_TRUE(golden_get("node_id_initiator", id_i, sizeof(id_i), &len) && len == 8u);
+    TEST_ASSERT_TRUE(golden_get("node_id_responder", id_r, sizeof(id_r), &len) && len == 8u);
+    TEST_ASSERT_TRUE(golden_get("nonce_initiator", n_i, sizeof(n_i), &len) && len == 16u);
+    TEST_ASSERT_TRUE(golden_get("nonce_responder", n_r, sizeof(n_r), &len) && len == 16u);
+
+    uint8_t rand_script[32];
+    memcpy(rand_script, n_i, 16u);
+    memcpy(rand_script + 16u, n_r, 16u);
+    cnet_pal_sim_set_random(rand_script, sizeof(rand_script));
+
+    sim_link_pair pair;
+    sim_link_pair_init(&pair);
+    tap_frames tap = {0};
+    sim_link_set_tap(&pair, tap_cb, &tap);
+
+    static const char *all_star[] = {"*"};
+    static cnet_export_rule rule = {NULL, all_star, 1u};
+
+    const cnet_plugin *tbl_a[] = {sim_link_plugin_a(&pair), cnet_plugin_entry_testfix(), NULL};
+    cnet_core a;
+    cnet_config ca = {0};
+    strcpy(ca.name, "mac-dev");
+    memcpy(ca.node_id, id_i, 8u);
+    ca.auth_mode = CNET_AUTH_NONE | CNET_AUTH_PSK;
+    memcpy(ca.psk, psk, 32u);
+    ca.psk_len = 32u;
+    ca.max_frame = 16384u;
+    ca.profile_set = true;
+    ca.profile = CNET_PROFILE_ID_FULL;
+    ca.export_rules = &rule;
+    ca.n_export_rules = 1u;
+    ca.static_plugins = tbl_a;
+    ca.cfg_get = cfg_mac_fn;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
+
+    const cnet_plugin *tbl_b[] = {sim_link_plugin_b(&pair), cnet_plugin_entry_testfix(), NULL};
+    cnet_core b;
+    cnet_config cb = {0};
+    strcpy(cb.name, "esp32-a1b2");
+    memcpy(cb.node_id, id_r, 8u);
+    cb.auth_mode = CNET_AUTH_NONE | CNET_AUTH_PSK;
+    memcpy(cb.psk, psk, 32u);
+    cb.psk_len = 32u;
+    cb.max_frame = 512u;
+    cb.profile_set = true;
+    cb.profile = CNET_PROFILE_ID_LITE;
+    cb.export_rules = &rule;
+    cb.n_export_rules = 1u;
+    cb.static_plugins = tbl_b;
+    cb.cfg_get = cfg_esp_fn;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
+    b.next_sid = 3u;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&b));
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
+    pump_all(&a, &b, &pair);
+
+    cnet_session *sa = cnet_core_find_session(&a, "esp32-a1b2");
+    TEST_ASSERT_NOT_NULL(sa);
+    sa->next_call_id = 7u;
+
+    /* Call gpio(aid=2).write(op=1) inst=1 deadline=100ms args=[1] */
+    uint8_t args_cbor[2] = {0x81u, 0x01u};
+    call_rec rec = {0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 2u, 1u, 1u, args_cbor, sizeof(args_cbor),
+                                                  100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    TEST_ASSERT_EQUAL_size_t(1u, rec.res_len);
+    TEST_ASSERT_EQUAL_UINT8(0x80u, rec.res[0]);
+
+    TEST_ASSERT_EQUAL_size_t(6u, tap.n_a);
+    TEST_ASSERT_EQUAL_size_t(6u, tap.n_b);
+
+    uint8_t exp[512];
+    size_t elen = 0u;
+    TEST_ASSERT_TRUE(golden_get("frame_I_5_CALL", exp, sizeof(exp), &elen));
+    TEST_ASSERT_EQUAL_size_t(elen, tap.a_lens[5]);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.a_frames[5], elen);
+
+    TEST_ASSERT_TRUE(golden_get("frame_R_5_REPLY", exp, sizeof(exp), &elen));
+    TEST_ASSERT_EQUAL_size_t(elen, tap.b_lens[5]);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.b_frames[5], elen);
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+}
+#endif
+
+static void setup_disp_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
+                            const cnet_export_rule *b_rules, size_t n_b_rules,
+                            disp_state **ds_out)
+{
+    sim_link_pair_init(pair);
+    static const char *all_star[] = {"*"};
+    static cnet_export_rule all_rule = {NULL, all_star, 1u};
+    static const cnet_plugin *tbl_a[3];
+    static const cnet_plugin *tbl_b[4];
+    tbl_a[0] = sim_link_plugin_a(pair);
+    tbl_a[1] = cnet_plugin_entry_testfix();
+    tbl_a[2] = NULL;
+    tbl_b[0] = sim_link_plugin_b(pair);
+    tbl_b[1] = &s_disp_plugin;
+    tbl_b[2] = cnet_plugin_entry_testfix();
+    tbl_b[3] = NULL;
+
+    uint8_t psk[32];
+    memset(psk, 0x77, sizeof(psk));
+
+    cnet_config ca = {0};
+    strcpy(ca.name, "node-a");
+    ca.node_id[7] = 1u;
+    ca.auth_mode = CNET_AUTH_PSK;
+    memcpy(ca.psk, psk, 32u);
+    ca.psk_len = 32u;
+    ca.export_rules = &all_rule;
+    ca.n_export_rules = 1u;
+    ca.static_plugins = tbl_a;
+    ca.cfg_get = cfg_mac_fn;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(a, &ca));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(a));
+
+    cnet_config cb = {0};
+    strcpy(cb.name, "node-b");
+    cb.node_id[7] = 2u;
+    cb.auth_mode = CNET_AUTH_PSK;
+    memcpy(cb.psk, psk, 32u);
+    cb.psk_len = 32u;
+    cb.export_rules = b_rules ? b_rules : &all_rule;
+    cb.n_export_rules = b_rules ? n_b_rules : 1u;
+    cb.static_plugins = tbl_b;
+    cb.cfg_get = cfg_esp_fn;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(b, &cb));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(b));
+
+    if (ds_out) {
+        *ds_out = s_last_disp;
+    }
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair->a.link->ops->connect(pair->a.link, pair->a.link->user, NULL));
+    pump_all(a, b, pair);
+}
+
+static void test_dispatch_steps_1_to_10_and_errors(void)
+{
+    cnet_core a, b;
+    sim_link_pair pair;
+    disp_state *ds = NULL;
+    static const char *ro_entries[] = {"test.disp:ro", "cnet.gpio"};
+    static cnet_export_rule ro_rule = {"node-a", ro_entries, 2u};
+    setup_disp_pair(&a, &b, &pair, &ro_rule, 1u, &ds);
+    TEST_ASSERT_NOT_NULL(ds);
+
+    cnet_session *sa = cnet_core_find_session(&a, "node-b");
+    cnet_session *sb = cnet_core_find_session(&b, "node-a");
+    TEST_ASSERT_NOT_NULL(sa);
+    TEST_ASSERT_NOT_NULL(sb);
+
+    const cnet_peer_abil *pa_disp = cnet_peer_find_ability(sa, "test.disp");
+    TEST_ASSERT_NOT_NULL(pa_disp);
+    uint16_t disp_aid = pa_disp->aid;
+
+    /* Find unknown/unexported aid on B for test.gone */
+    cnet_local_abil *gone_local = cnet_abil_by_name(&b.abil, "test.gone");
+    TEST_ASSERT_NOT_NULL(gone_local);
+
+    /* Inject raw CALL to test steps 1..8 directly on dispatcher */
+    call_rec rec = {0};
+
+    /* Inject test.gone into sa peer_abil temporarily to send wire CALL for unexported ability -> E_PERM */
+    sa->peer_abil[sa->n_peer_abil].aid = gone_local->aid;
+    strcpy(sa->peer_abil[sa->n_peer_abil].name, "test.gone");
+    sa->n_peer_abil++;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gone_local->aid, 0u, 1u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, rec.st);
+
+    /* Unregister test.gone -> E_GONE */
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_abil_unregister(&b.abil, gone_local));
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gone_local->aid, 0u, 1u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_GONE, rec.st);
+
+    /* Unknown aid via call on unused aid 99 -> local E_NOENT; inject to test remote step 4 E_NOENT */
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, cnet_core_call(&a, sa, 99u, 0u, 1u, NULL, 0u, 100u, on_call_res, &rec));
+    sa->peer_abil[sa->n_peer_abil].aid = 99u;
+    strcpy(sa->peer_abil[sa->n_peer_abil].name, "fake");
+    sa->n_peer_abil++;
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 99u, 0u, 1u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+
+    /* Step 1: drop CALL when session state != READY */
+    {
+        cnet_sstate saved_state = sb->state;
+        sb->state = CNET_SS_OFFERING;
+        uint8_t empty[1] = {0x80u};
+        cnet_msg_call mc = {900u, disp_aid, 1u, 3u, 100u, empty, sizeof(empty)};
+        cnet_dispatch_call(&b, sb, &mc); /* must safely drop */
+        sb->state = saved_state;
+    }
+
+    /* Step 5: bad instance (9 outside 1-3) -> E_NOENT */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 9u, 2u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+
+    /* Step 6: bad op_id -> E_NOENT */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 99u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+
+    /* Step 6: :ro export blocks MUTATING op -> E_PERM */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 6u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, rec.st);
+
+    /* Step 7: bad args -> E_ARGS */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, rec.st);
+
+    /* Step 9/10: return each status including internal CNET_E_NOMEM mapped to CNET_E_IO */
+    const cnet_status in_codes[] = {CNET_OK, CNET_E_PERM, CNET_E_NOENT, CNET_E_ARGS, CNET_E_BUSY, CNET_E_IO, CNET_E_UNSUPPORTED, CNET_E_NOMEM};
+    const cnet_status exp_codes[] = {CNET_OK, CNET_E_PERM, CNET_E_NOENT, CNET_E_ARGS, CNET_E_BUSY, CNET_E_IO, CNET_E_UNSUPPORTED, CNET_E_IO};
+    for (size_t i = 0u; i < sizeof(in_codes) / sizeof(in_codes[0]); i++) {
+        uint8_t abuf[8];
+        cbor_w aw;
+        cbor_w_init(&aw, abuf, sizeof(abuf));
+        cbor_w_array(&aw, 1u);
+        cbor_w_int(&aw, in_codes[i]);
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 2u, abuf, cbor_w_len(&aw), 100u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_TRUE(rec.done);
+        TEST_ASSERT_EQUAL_INT(exp_codes[i], rec.st);
+    }
+
+    /* Typed arg/reply round-trip with optional arg omitted (keeps default 77) and integer passed to f64 */
+    {
+        uint8_t abuf[64];
+        cbor_w aw;
+        cbor_w_init(&aw, abuf, sizeof(abuf));
+        cbor_w_array(&aw, 6u);
+        cbor_w_uint(&aw, 123456789012ull);
+        cbor_w_int(&aw, -42);
+        cbor_w_bool(&aw, true);
+        cbor_w_int(&aw, -5); /* integer accepted by f64 arg reader */
+        cbor_w_cstr(&aw, "hi");
+        const uint8_t rawb[3] = {0xAAu, 0xBBu, 0xCCu};
+        cbor_w_bstr(&aw, rawb, sizeof(rawb));
+
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 2u, 1u, abuf, cbor_w_len(&aw), 200u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_TRUE(rec.done);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+        cbor_r rr;
+        cbor_r_init(&rr, rec.res, rec.res_len);
+        size_t n = 0u;
+        uint64_t u64 = 0u, uopt = 0u;
+        int64_t i32 = 0;
+        bool bv = false;
+        double dv = 0.0;
+        const char *sp = NULL;
+        size_t sn = 0u;
+        const uint8_t *bp = NULL;
+        size_t bn = 0u;
+        TEST_ASSERT_TRUE(cbor_r_array(&rr, &n) && n == 7u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &u64) && u64 == 123456789012ull);
+        TEST_ASSERT_TRUE(cbor_r_int(&rr, &i32) && i32 == -42);
+        TEST_ASSERT_TRUE(cbor_r_bool(&rr, &bv) && bv);
+        TEST_ASSERT_TRUE(cbor_r_f64(&rr, &dv));
+        TEST_ASSERT_DOUBLE_WITHIN(0.001, -5.0, dv);
+        TEST_ASSERT_TRUE(cbor_r_tstr(&rr, &sp, &sn) && sn == 2u && memcmp(sp, "hi", 2u) == 0);
+        TEST_ASSERT_TRUE(cbor_r_bstr(&rr, &bp, &bn) && bn == 3u && memcmp(bp, rawb, 3u) == 0);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &uopt) && uopt == 77u);
+    }
+
+    /* Deadline overrun -> E_TIMEOUT */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 3u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_TIMEOUT, rec.st);
+
+    /* Results overflow -> CNET_E_OVERFLOW mapped to CNET_E_IO */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_IO, rec.st);
+
+    /* Results exact space() fits -> CNET_OK */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\x81\x01", 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+}
+
+static void test_blocking_cancel_timeout_close_and_concurrent(void)
+{
+    cnet_core a, b;
+    sim_link_pair pair;
+    disp_state *ds = NULL;
+    setup_disp_pair(&a, &b, &pair, NULL, 0u, &ds);
+
+    cnet_session *sa = cnet_core_find_session(&a, "node-b");
+    cnet_session *sb = cnet_core_find_session(&b, "node-a");
+    TEST_ASSERT_NOT_NULL(sa);
+    TEST_ASSERT_NOT_NULL(sb);
+    uint16_t disp_aid = cnet_peer_find_ability(sa, "test.disp")->aid;
+
+    /* 1) BLOCKING op completes asynchronously via worker -> CALL_DONE */
+    call_rec rec = {0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x07", 2u, 500u, on_call_res, &rec));
+    pump_steps_no_workers(&a, &b, &pair);
+    TEST_ASSERT_FALSE(rec.done);
+    TEST_ASSERT_EQUAL_INT(0, ds->blocking_runs);
+    cnet_pal_sim_run_workers();
+    pump_steps_no_workers(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(1, ds->blocking_runs);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    {
+        cbor_r rr;
+        cbor_r_init(&rr, rec.res, rec.res_len);
+        size_t n = 0u;
+        uint64_t v = 0u;
+        TEST_ASSERT_TRUE(cbor_r_array(&rr, &n) && n == 1u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &v) && v == 107u);
+    }
+
+    /* 2) CANCEL before worker completes -> reply suppressed */
+    tap_frames tap = {0};
+    sim_link_set_tap(&pair, tap_cb, &tap);
+    uint32_t cancel_cid = sa->next_call_id;
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x08", 2u, 500u, on_call_res, &rec));
+    uint8_t cbuf[16];
+    cbor_w cw;
+    cbor_w_init(&cw, cbuf, sizeof(cbuf));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_u32(&cw, cancel_cid));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sess_send(&a, sa, CNET_T_CANCEL, CNET_QOS(CNET_QOS_REL, 0u), cbuf, cbor_w_len(&cw)));
+    pump_steps_no_workers(&a, &b, &pair);
+    cnet_pal_sim_run_workers();
+    pump_steps_no_workers(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(0, tap.reply_count);
+    TEST_ASSERT_FALSE(rec.done);
+    /* Clean up cancelled caller slot manually or let timeout expire */
+    cnet_pal_sim_advance(600u);
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_TIMEOUT, rec.st);
+
+    /* 3) Unknown call_id REPLY & late REPLY after timeout ignored cleanly */
+    {
+        uint8_t rpay[16];
+        cbor_w rw;
+        cbor_w_init(&rw, rpay, sizeof(rpay));
+        cnet_msg_reply fake = {0x9999u, CNET_OK, (const uint8_t *)"\x80", 1u};
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_reply(&rw, &fake));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sess_send(&b, sb, CNET_T_REPLY, CNET_QOS(CNET_QOS_REL, 0u), rpay, cbor_w_len(&rw)));
+        fake.call_id = cancel_cid; /* already timed out */
+        cbor_w_init(&rw, rpay, sizeof(rpay));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_reply(&rw, &fake));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sess_send(&b, sb, CNET_T_REPLY, CNET_QOS(CNET_QOS_REL, 0u), rpay, cbor_w_len(&rw)));
+        pump_all(&a, &b, &pair);
+    }
+
+    /* 4) CNET_MAX_CALLS concurrent calls + overflow on (CNET_MAX_CALLS + 1) */
+    {
+        static call_rec many[CNET_MAX_CALLS + 1];
+        memset(many, 0, sizeof(many));
+        for (size_t i = 0u; i < CNET_MAX_CALLS; i++) {
+            TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u,
+                                                          (const uint8_t *)"\x81\x01", 2u, 2000u,
+                                                          on_call_res, &many[i]));
+        }
+        TEST_ASSERT_EQUAL_INT(CNET_E_BUSY, cnet_core_call(&a, sa, disp_aid, 1u, 5u,
+                                                          (const uint8_t *)"\x81\x01", 2u, 2000u,
+                                                          on_call_res, &many[CNET_MAX_CALLS]));
+        pump_all(&a, &b, &pair);
+        for (size_t i = 0u; i < CNET_MAX_CALLS; i++) {
+            TEST_ASSERT_TRUE(many[i].done);
+            TEST_ASSERT_EQUAL_INT(CNET_OK, many[i].st);
+        }
+    }
+
+    /* 5) Oversize CALL exceeding peer_max_frame -> CNET_E_OVERFLOW */
+    {
+        static uint8_t big_args[CNET_MAX_PAYLOAD];
+        big_args[0] = 0x81u;
+        big_args[1] = 0x59u;
+        big_args[2] = 0x02u;
+        big_args[3] = 0x00u; /* 512 bytes > LITE max_frame=512 (even in FULL, wire > peer? Wait: setup_disp_pair uses CNET_MAX_FRAME) */
+        size_t need = (sa->peer_max_frame > 10u) ? sa->peer_max_frame : CNET_MAX_FRAME;
+        if (need + 10u < sizeof(big_args)) {
+            big_args[2] = (uint8_t)(need >> 8);
+            big_args[3] = (uint8_t)(need & 0xFFu);
+            TEST_ASSERT_EQUAL_INT(CNET_E_OVERFLOW,
+                                  cnet_core_call(&a, sa, disp_aid, 1u, 1u, big_args, need + 4u, 100u, on_call_res, &rec));
+        }
+    }
+
+    /* 6) Session closed BEFORE CALL_DONE arrives -> dropped without crash, caller failed with E_PEERLOST */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x09", 2u, 500u, on_call_res, &rec));
+    pump_steps_no_workers(&a, &b, &pair);
+    cnet_sess_close(&b, sb, CNET_E_PEERLOST, true);
+    cnet_pal_sim_run_workers();
+    pump_steps_no_workers(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_E_PEERLOST, rec.st);
+    TEST_ASSERT_EQUAL_INT(CNET_SS_FREE, b.sessions[0].state);
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+}
+
+static void test_core_ability_and_call_by_name(void)
+{
+    cnet_core a, b;
+    sim_link_pair pair;
+    setup_disp_pair(&a, &b, &pair, NULL, 0u, NULL);
+
+    cnet_session *sa = cnet_core_find_session(&a, "node-b");
+    TEST_ASSERT_NOT_NULL(sa);
+
+    /* core.ping (aid 0, op 2) */
+    call_rec rec = {0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    TEST_ASSERT_EQUAL_size_t(1u, rec.res_len);
+    TEST_ASSERT_EQUAL_UINT8(0x80u, rec.res[0]);
+
+    /* core.info (aid 0, op 1) */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 1u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    {
+        cbor_r rr;
+        cbor_r_init(&rr, rec.res, rec.res_len);
+        size_t n = 0u;
+        const char *nm = NULL, *ver = NULL;
+        size_t nml = 0u, verl = 0u;
+        uint64_t prof = 0u, up = 0u, heap = 0u;
+        TEST_ASSERT_TRUE(cbor_r_array(&rr, &n) && n == 5u);
+        TEST_ASSERT_TRUE(cbor_r_tstr(&rr, &nm, &nml) && nml == 6u && memcmp(nm, "node-b", 6u) == 0);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &prof) && prof == CNET_PROFILE_ID);
+        TEST_ASSERT_TRUE(cbor_r_tstr(&rr, &ver, &verl) && verl == 5u && memcmp(ver, "0.1.0", 5u) == 0);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &up));
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &heap));
+    }
+
+    /* core.time (aid 0, op 4) */
+    cnet_pal_sim_advance(250u);
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 4u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+    /* core.list_abilities (aid 0, op 3) */
+    for (uint8_t idx = 0u; idx < sa->n_peer_abil; idx++) {
+        uint8_t abuf[2] = {0x81u, idx};
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 3u, abuf, sizeof(abuf), 100u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+        cbor_r rr;
+        cbor_r_init(&rr, rec.res, rec.res_len);
+        size_t n = 0u;
+        uint64_t total = 0u;
+        cnet_peer_abil decoded;
+        TEST_ASSERT_TRUE(cbor_r_array(&rr, &n) && n == 2u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &total) && total == sa->n_peer_abil);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_peer_abil_decode(&rr, &decoded));
+        TEST_ASSERT_EQUAL_UINT16(sa->peer_abil[idx].aid, decoded.aid);
+        TEST_ASSERT_EQUAL_STRING(sa->peer_abil[idx].name, decoded.name);
+    }
+    /* One past end -> CNET_E_NOENT */
+    {
+        uint8_t abuf[2] = {0x81u, sa->n_peer_abil};
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 3u, abuf, sizeof(abuf), 100u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+    }
+
+    /* Unknown op / nonzero inst on core -> E_NOENT */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 1u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+
+    /* cnet_core_call_by_name: FULL vs LITE */
+    memset(&rec, 0, sizeof(rec));
+    const char *kv[2] = {"level=1", "hold_ms=500"};
+    cnet_status bst = cnet_core_call_by_name(&a, "node-b", "cnet.gpio", 1u, "write", kv, 2u, 200u, on_call_res, &rec);
+#if CNET_KEEP_PEER_DESC
+    TEST_ASSERT_EQUAL_INT(CNET_OK, bst);
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+    /* Verify via cnet.core ping by name */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call_by_name(&a, "node-b", "cnet.core", 0u, "ping", NULL, 0u, 200u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_TRUE(rec.done);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+#else
+    TEST_ASSERT_EQUAL_INT(CNET_E_UNSUPPORTED, bst);
+#endif
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+}
+
+static void test_events_and_sim_scenarios(void)
+{
+    cnet_core a, b;
+    sim_link_pair pair;
+    setup_disp_pair(&a, &b, &pair, NULL, 0u, NULL);
+
+    ev_rec er = {0};
+    cnet_core_set_event_sink(&a, on_event_rx, &er);
+
+    cnet_session *sa = cnet_core_find_session(&a, "node-b");
+    cnet_session *sb = cnet_core_find_session(&b, "node-a");
+    TEST_ASSERT_NOT_NULL(sa);
+    TEST_ASSERT_NOT_NULL(sb);
+    uint16_t disp_aid = cnet_peer_find_ability(sa, "test.disp")->aid;
+    uint16_t gpio_aid = cnet_peer_find_ability(sa, "cnet.gpio")->aid;
+
+    /* S7: emit_event to specific session and CNET_SESSION_ALL */
+    uint8_t s_arg[4] = {0x81u, (uint8_t)sb->index};
+    call_rec rec = {0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 2u, 7u, s_arg, 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    TEST_ASSERT_EQUAL_INT(1, er.count);
+    TEST_ASSERT_EQUAL_UINT16(disp_aid, er.aid);
+    TEST_ASSERT_EQUAL_UINT16(2u, er.inst);
+    TEST_ASSERT_EQUAL_UINT8(1u, er.ev_id);
+
+    uint8_t all_arg[4] = {0x81u, 0x19u, 0xFFu, 0xFFu}; /* [0xFFFF] */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 3u, 7u, all_arg, 4u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(2, er.count);
+
+    /* S4: gpio.write(level=1, hold_ms=500) -> read 1 -> advance 600ms -> read 0 */
+    uint8_t wargs[5] = {0x82u, 0x01u, 0x19u, 0x01u, 0xF4u}; /* [1, 500] */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 1u, 1u, wargs, 5u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 1u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_UINT8(0x81u, rec.res[0]);
+    TEST_ASSERT_EQUAL_UINT8(1u, rec.res[1]);
+
+    cnet_pal_sim_advance(600u);
+    pump_all(&a, &b, &pair);
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 1u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_UINT8(0u, rec.res[1]);
+
+    /* S5: gpio.write(level=1) then drop connection -> on_peer_lost resets pin 2 to 0 */
+    testfix_reset_stats();
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 2u, 1u, (const uint8_t *)"\x81\x01", 2u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    testfix_stats_t view = testfix_stats();
+    TEST_ASSERT_EQUAL_UINT8(1u, view.gpio_levels[2]);
+
+    cnet_sess_close(&a, sa, CNET_E_PEERLOST, true);
+    pump_all(&a, &b, &pair);
+    view = testfix_stats();
+    TEST_ASSERT_EQUAL_UINT8(0u, view.gpio_levels[2]);
+    TEST_ASSERT_TRUE(view.peer_lost_count >= 1u);
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+
+    /* S2: NONE mode without dev_export_all exports ZERO non-core abilities */
+    {
+        sim_link_pair_init(&pair);
+        static const cnet_plugin *ta[3];
+        static const cnet_plugin *tb[3];
+        ta[0] = sim_link_plugin_a(&pair);
+        ta[1] = cnet_plugin_entry_testfix();
+        ta[2] = NULL;
+        tb[0] = sim_link_plugin_b(&pair);
+        tb[1] = cnet_plugin_entry_testfix();
+        tb[2] = NULL;
+        cnet_config ca = {0}, cb = {0};
+        strcpy(ca.name, "u1");
+        ca.node_id[7] = 1u;
+        ca.auth_mode = CNET_AUTH_NONE;
+        ca.static_plugins = ta;
+        ca.cfg_get = cfg_mac_fn;
+        strcpy(cb.name, "u2");
+        cb.node_id[7] = 2u;
+        cb.auth_mode = CNET_AUTH_NONE;
+        cb.static_plugins = tb;
+        cb.cfg_get = cfg_esp_fn;
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&b));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
+        pump_all(&a, &b, &pair);
+        cnet_session *s2 = cnet_core_find_session(&a, "u2");
+        TEST_ASSERT_NOT_NULL(s2);
+        TEST_ASSERT_EQUAL_UINT8(0u, s2->n_peer_abil);
+        /* core.ping still works on unpaired! */
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, s2, 0u, 0u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+        cnet_core_deinit(&a);
+        cnet_core_deinit(&b);
+    }
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+#if CNET_MAX_FRAME >= 16384u
+    RUN_TEST(test_call_reply_golden_transcript_exact);
+#endif
+    RUN_TEST(test_dispatch_steps_1_to_10_and_errors);
+    RUN_TEST(test_blocking_cancel_timeout_close_and_concurrent);
+    RUN_TEST(test_core_ability_and_call_by_name);
+    RUN_TEST(test_events_and_sim_scenarios);
+    return UNITY_END();
+}

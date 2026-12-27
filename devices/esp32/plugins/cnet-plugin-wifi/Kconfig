@@ -1,0 +1,28 @@
+menu "CNET Wi-Fi Plugin"
+
+config CNET_PLUGIN_WIFI
+    bool "Enable Wi-Fi link and ability plugin"
+    default y
+
+config CNET_WIFI_SSID
+    string "Wi-Fi STA SSID"
+    depends on CNET_PLUGIN_WIFI
+    default ""
+
+config CNET_WIFI_PASSWORD
+    string "Wi-Fi STA password"
+    depends on CNET_PLUGIN_WIFI
+    default ""
+
+config CNET_WIFI_PORT
+    int "TCP listen port"
+    depends on CNET_PLUGIN_WIFI
+    range 1 65535
+    default 7420
+
+config CNET_WIFI_STATIC_PEERS
+    string "Static peers (comma-separated ip:port)"
+    depends on CNET_PLUGIN_WIFI
+    default ""
+
+endmenu

@@ -1,0 +1,7 @@
+menu "CNET Bluetooth Plugin"
+
+config CNET_PLUGIN_BLUETOOTH
+    bool "Enable Bluetooth stub plugin"
+    default y
+
+endmenu

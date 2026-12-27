@@ -1,0 +1,18 @@
+menu "CNET GPIO Plugin"
+
+config CNET_PLUGIN_GPIO
+    bool "Enable GPIO plugin"
+    default y
+
+config CNET_GPIO_ALLOWED_PINS
+    string "Allowed GPIO pins (ranges/comma list, e.g. 2,4,5,18-19)"
+    depends on CNET_PLUGIN_GPIO
+    default "2,4,5,18-19"
+
+config CNET_GPIO_DEFAULT_LEVEL
+    int "Safe default output level on boot and peer-lost (0 or 1)"
+    depends on CNET_PLUGIN_GPIO
+    range 0 1
+    default 0
+
+endmenu

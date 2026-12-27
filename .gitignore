@@ -46,3 +46,12 @@ Makefile
 *.swo
 *~
 .DS_Store
+
+# ESP-IDF generated config & managed components (avoid committing Wi-Fi secrets)
+devices/esp32/examples/*/sdkconfig
+devices/esp32/examples/*/sdkconfig.old
+devices/esp32/examples/*/managed_components/
+devices/esp32/examples/*/dependencies.lock
+.cache/
+devices/esp32/examples/*/.cache/
+
