@@ -2,12 +2,17 @@
 
 #include <string.h>
 
-static cnet_status core_op_info(const cnet_core *c, const cnet_msg_call *m, cbor_w *results)
+static bool empty_args_map(const cnet_msg_call *m)
 {
     cbor_r r;
     cbor_r_init(&r, m->args, m->args_len);
     size_t n = 0u;
-    if (!cbor_r_array(&r, &n) || n != 0u || !cbor_r_at_end(&r)) {
+    return cbor_r_map(&r, &n) && n == 0u && cbor_r_at_end(&r);
+}
+
+static cnet_status core_op_info(const cnet_core *c, const cnet_msg_call *m, cbor_w *results)
+{
+    if (!empty_args_map(m)) {
         return CNET_E_ARGS;
     }
 
@@ -22,10 +27,7 @@ static cnet_status core_op_info(const cnet_core *c, const cnet_msg_call *m, cbor
 
 static cnet_status core_op_ping(const cnet_msg_call *m, cbor_w *results)
 {
-    cbor_r r;
-    cbor_r_init(&r, m->args, m->args_len);
-    size_t n = 0u;
-    if (!cbor_r_array(&r, &n) || n != 0u || !cbor_r_at_end(&r)) {
+    if (!empty_args_map(m)) {
         return CNET_E_ARGS;
     }
 
@@ -42,8 +44,9 @@ static cnet_status core_op_list_abilities(const cnet_core *c, const cnet_session
     cbor_r r;
     cbor_r_init(&r, m->args, m->args_len);
     size_t n = 0u;
-    uint64_t idx = 0u;
-    (void)cbor_r_array(&r, &n);
+    uint64_t k = 0u, idx = 0u;
+    (void)cbor_r_map(&r, &n);
+    (void)cbor_r_uint(&r, &k);
     (void)cbor_r_uint(&r, &idx);
 
     const cnet_local_abil *exported[CNET_MAX_LOCAL_ABILITIES];
@@ -79,10 +82,7 @@ static cnet_status core_op_list_abilities(const cnet_core *c, const cnet_session
 
 static cnet_status core_op_time(const cnet_msg_call *m, cbor_w *results)
 {
-    cbor_r r;
-    cbor_r_init(&r, m->args, m->args_len);
-    size_t n = 0u;
-    if (!cbor_r_array(&r, &n) || n != 0u || !cbor_r_at_end(&r)) {
+    if (!empty_args_map(m)) {
         return CNET_E_ARGS;
     }
 

@@ -291,35 +291,7 @@ static bool extract_tstr_field(const uint8_t *map_cbor, size_t map_len, const ch
     return false;
 }
 
-static cnet_status cmd_abilities(cnet_core *c, const uint8_t *params, size_t plen, cbor_w *res)
-{
-    char peer[CNET_NAME_MAX + 1];
-    if (!extract_tstr_field(params, plen, "peer", peer, sizeof(peer))) {
-        return CNET_E_ARGS;
-    }
-    cnet_session *s = cnet_core_find_session(c, peer);
-    if (!s) {
-        return CNET_E_NOENT;
-    }
-    size_t count = 0u;
-    if (s->peer_desc && s->peer_desc_len > 0u) {
-        cbor_r r;
-        cbor_r_init(&r, s->peer_desc, s->peer_desc_len);
-        while (!cbor_r_at_end(&r)) {
-            if (!cbor_r_skip(&r)) {
-                return CNET_E_PROTO;
-            }
-            count++;
-        }
-    }
-    cbor_w_array(res, count);
-    if (s->peer_desc && s->peer_desc_len > 0u) {
-        cbor_w_raw(res, s->peer_desc, s->peer_desc_len);
-    }
-    return cbor_w_ok(res) ? CNET_OK : CNET_E_OVERFLOW;
-}
-
-static bool desc_read_name(const uint8_t *mp, size_t mn, const char **name_p, size_t *name_n)
+static bool desc_read_kind(const uint8_t *mp, size_t mn, uint8_t *kind_out)
 {
     cbor_r r;
     cbor_r_init(&r, mp, mn);
@@ -332,12 +304,118 @@ static bool desc_read_name(const uint8_t *mp, size_t mn, const char **name_p, si
         if (!cbor_r_uint(&r, &k)) {
             return false;
         }
-        if (k == 2u) {
-            return cbor_r_tstr(&r, name_p, name_n);
+        if (k == 0u) {
+            uint64_t kv = 0u;
+            if (!cbor_r_uint(&r, &kv) || kv > 0xFFu) {
+                return false;
+            }
+            *kind_out = (uint8_t)kv;
+            return true;
         }
         if (!cbor_r_skip(&r)) {
             return false;
         }
+    }
+    return false;
+}
+
+static cnet_status collect_desc_by_kind(const cnet_session *s, uint8_t target_kind, cbor_w *res)
+{
+    size_t count = 0u;
+    if (s->peer_desc && s->peer_desc_len > 0u) {
+        cbor_r r;
+        cbor_r_init(&r, s->peer_desc, s->peer_desc_len);
+        while (!cbor_r_at_end(&r)) {
+            const uint8_t *mp = NULL;
+            size_t mn = 0u;
+            if (!cbor_r_item_raw(&r, &mp, &mn)) {
+                return CNET_E_PROTO;
+            }
+            uint8_t k = 0u;
+            if (desc_read_kind(mp, mn, &k) && k == target_kind) {
+                count++;
+            }
+        }
+    }
+    cbor_w_array(res, count);
+    if (count > 0u && s->peer_desc && s->peer_desc_len > 0u) {
+        cbor_r r;
+        cbor_r_init(&r, s->peer_desc, s->peer_desc_len);
+        while (!cbor_r_at_end(&r)) {
+            const uint8_t *mp = NULL;
+            size_t mn = 0u;
+            if (!cbor_r_item_raw(&r, &mp, &mn)) {
+                return CNET_E_PROTO;
+            }
+            uint8_t k = 0u;
+            if (desc_read_kind(mp, mn, &k) && k == target_kind) {
+                cbor_w_raw(res, mp, mn);
+            }
+        }
+    }
+    return cbor_w_ok(res) ? CNET_OK : CNET_E_OVERFLOW;
+}
+
+static cnet_status cmd_abilities(cnet_core *c, const uint8_t *params, size_t plen, cbor_w *res)
+{
+    char peer[CNET_NAME_MAX + 1];
+    if (!extract_tstr_field(params, plen, "peer", peer, sizeof(peer))) {
+        return CNET_E_ARGS;
+    }
+    cnet_session *s = cnet_core_find_session(c, peer);
+    if (!s) {
+        return CNET_E_NOENT;
+    }
+    return collect_desc_by_kind(s, CNET_DESC_ABILITY, res);
+}
+
+static cnet_status cmd_instances(cnet_core *c, const uint8_t *params, size_t plen, cbor_w *res)
+{
+    char peer[CNET_NAME_MAX + 1];
+    if (!extract_tstr_field(params, plen, "peer", peer, sizeof(peer))) {
+        return CNET_E_ARGS;
+    }
+    cnet_session *s = cnet_core_find_session(c, peer);
+    if (!s) {
+        return CNET_E_NOENT;
+    }
+    return collect_desc_by_kind(s, CNET_DESC_INSTANCE, res);
+}
+
+static bool desc_read_abil_name(const uint8_t *mp, size_t mn, const char **name_p, size_t *name_n)
+{
+    cbor_r r;
+    cbor_r_init(&r, mp, mn);
+    size_t n = 0u;
+    if (!cbor_r_map(&r, &n)) {
+        return false;
+    }
+    uint8_t kind = 0u;
+    const char *np = NULL;
+    size_t nn = 0u;
+    for (size_t i = 0u; i < n; i++) {
+        uint64_t k = 0u;
+        if (!cbor_r_uint(&r, &k)) {
+            return false;
+        }
+        if (k == 0u) {
+            uint64_t kv = 0u;
+            if (!cbor_r_uint(&r, &kv) || kv > 0xFFu) {
+                return false;
+            }
+            kind = (uint8_t)kv;
+        } else if (k == 2u) {
+            if (!cbor_r_tstr(&r, &np, &nn)) {
+                return false;
+            }
+        } else if (!cbor_r_skip(&r)) {
+            return false;
+        }
+    }
+    if (kind == CNET_DESC_ABILITY && np && nn > 0u) {
+        *name_p = np;
+        *name_n = nn;
+        return true;
     }
     return false;
 }
@@ -366,7 +444,7 @@ static cnet_status cmd_describe(cnet_core *c, const uint8_t *params, size_t plen
         }
         const char *np = NULL;
         size_t nn = 0u;
-        if (desc_read_name(mp, mn, &np, &nn) && nn == alen && memcmp(np, abil, alen) == 0) {
+        if (desc_read_abil_name(mp, mn, &np, &nn) && nn == alen && memcmp(np, abil, alen) == 0) {
             cbor_w_raw(res, mp, mn);
             return cbor_w_ok(res) ? CNET_OK : CNET_E_OVERFLOW;
         }
@@ -496,6 +574,8 @@ cnet_status cnetd_ctrl_handle_packet(cnet_core *core, const uint8_t *req_cbor, s
         st = cmd_peers(core, &res);
     } else if (strcmp(cmd, "abilities") == 0) {
         st = cmd_abilities(core, params, plen, &res);
+    } else if (strcmp(cmd, "instances") == 0) {
+        st = cmd_instances(core, params, plen, &res);
     } else if (strcmp(cmd, "describe") == 0) {
         st = cmd_describe(core, params, plen, &res);
     } else if (strcmp(cmd, "plugins") == 0) {
@@ -609,6 +689,7 @@ static bool desc_lookup_event_name(const cnet_session *s, uint16_t aid, uint8_t 
         if (!cbor_r_map(&r, &np)) {
             break;
         }
+        uint8_t kind = 0u;
         uint16_t m_aid = 0u;
         bool has_aid = false;
         const uint8_t *evs_raw = NULL;
@@ -618,7 +699,13 @@ static bool desc_lookup_event_name(const cnet_session *s, uint16_t aid, uint8_t 
             if (!cbor_r_uint(&r, &k)) {
                 return false;
             }
-            if (k == 1u) {
+            if (k == 0u) {
+                uint64_t kv = 0u;
+                if (!cbor_r_uint(&r, &kv) || kv > 0xFFu) {
+                    return false;
+                }
+                kind = (uint8_t)kv;
+            } else if (k == 1u) {
                 uint64_t v = 0u;
                 if (!cbor_r_uint(&r, &v)) {
                     return false;
@@ -633,7 +720,7 @@ static bool desc_lookup_event_name(const cnet_session *s, uint16_t aid, uint8_t 
                 return false;
             }
         }
-        if (has_aid && m_aid == aid) {
+        if (kind == CNET_DESC_ABILITY && has_aid && m_aid == aid) {
             if (!evs_raw) {
                 return false;
             }
@@ -694,8 +781,8 @@ static void on_core_event_sink(void *user, const cnet_session *s, uint16_t aid, 
     if (!srv || !s) {
         return;
     }
-    const char *abil_name = "";
-    for (uint8_t i = 0u; i < s->n_peer_abil; i++) {
+    const char *abil_name = (aid == 0u) ? "cnet.core" : "";
+    for (uint8_t i = 0u; aid != 0u && i < s->n_peer_abil; i++) {
         if (s->peer_abil[i].aid == aid) {
             abil_name = s->peer_abil[i].name;
             break;
@@ -911,7 +998,7 @@ static cnet_status parse_call_params(const uint8_t *params, size_t plen,
                 kv_ptrs[k] = kv_storage[k];
             }
             *n_kv_out = na;
-        } else if (kn == 11u && memcmp(kp, "deadline_ms", 11u) == 0) {
+        } else if (kn == 13u && memcmp(kp, "op_timeout_ms", 13u) == 0) {
             uint64_t v = 0u;
             if (!cbor_r_uint(&r, &v) || v > 0xFFFFFFFFull) {
                 return CNET_E_ARGS;

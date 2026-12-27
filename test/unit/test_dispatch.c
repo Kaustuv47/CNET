@@ -80,10 +80,10 @@ static void on_event_rx(void *user, const cnet_session *s, uint16_t aid, uint16_
 }
 
 typedef struct tap_frames {
-    uint8_t a_frames[16][512];
+    uint8_t a_frames[16][1024];
     size_t  a_lens[16];
     size_t  n_a;
-    uint8_t b_frames[16][512];
+    uint8_t b_frames[16][1024];
     size_t  b_lens[16];
     size_t  n_b;
     int     reply_count;
@@ -92,10 +92,10 @@ typedef struct tap_frames {
 static void tap_cb(void *u, bool from_a, const uint8_t *frame, size_t n)
 {
     tap_frames *tf = (tap_frames *)u;
-    if (from_a && tf->n_a < 16u && n <= 512u) {
+    if (from_a && tf->n_a < 16u && n <= 1024u) {
         memcpy(tf->a_frames[tf->n_a], frame, n);
         tf->a_lens[tf->n_a++] = n;
-    } else if (!from_a && tf->n_b < 16u && n <= 512u) {
+    } else if (!from_a && tf->n_b < 16u && n <= 1024u) {
         memcpy(tf->b_frames[tf->n_b], frame, n);
         tf->b_lens[tf->n_b++] = n;
     }
@@ -153,6 +153,26 @@ static cnet_status op_echo_types(cnet_ctx *ctx, void *user, const cnet_call *cal
     return cnet_reply_u16(reply, opt);
 }
 
+static cnet_status op_skip_opt(cnet_ctx *ctx, void *user, const cnet_call *call,
+                               cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)call;
+    uint8_t a = 0u;
+    uint16_t b = 55u;
+    uint32_t c = 99u;
+    if (cnet_arg_u8(args, &a) != CNET_OK ||
+        cnet_arg_u16_opt(args, &b) != CNET_OK ||
+        cnet_arg_u32_opt(args, &c) != CNET_OK ||
+        cnet_args_remaining(args) != 0u) {
+        return CNET_E_ARGS;
+    }
+    (void)cnet_reply_u8(reply, a);
+    (void)cnet_reply_u16(reply, b);
+    return cnet_reply_u32(reply, c);
+}
+
 static cnet_status op_return_status(cnet_ctx *ctx, void *user, const cnet_call *call,
                                     cnet_args *args, cnet_reply *reply)
 {
@@ -173,7 +193,7 @@ static cnet_status op_slow_overrun(cnet_ctx *ctx, void *user, const cnet_call *c
     (void)ctx;
     (void)user;
     (void)args;
-    cnet_pal_sim_advance(call->deadline_ms + 50u);
+    cnet_pal_sim_advance(call->op_timeout_ms + 50u);
     return cnet_reply_u8(reply, 1u);
 }
 
@@ -249,6 +269,7 @@ static const cnet_op s_disp_ops[] = {
     {5u, "blk_echo", "v:u32", "v:u32", CNET_OPF_BLOCKING, op_blocking_echo},
     {6u, "mutate", "code:i32", "", CNET_OPF_MUTATING, op_return_status},
     {7u, "emit", "sess:u16", "", 0u, op_emit_ev},
+    {8u, "skip_opt", "a:u8,b:u16?,c:u32?", "a:u8,b:u16,c:u32", 0u, op_skip_opt},
 };
 
 static const cnet_evdef s_disp_evs[] = {
@@ -256,14 +277,14 @@ static const cnet_evdef s_disp_evs[] = {
 };
 
 static const cnet_ability s_disp_abil = {
-    "test.disp", 1u, 2u, "1-3", s_disp_ops, 7u, s_disp_evs, 1u, NULL, 0u
+    "test.disp", {1u, 2u, 3u, 4u}, "Dispatch test capability", s_disp_ops, 8u, s_disp_evs, 1u, NULL, 0u
 };
 
 static const cnet_op s_gone_ops[] = {
     {1u, "noop", "", "", 0u, op_gone_noop},
 };
 static const cnet_ability s_gone_abil = {
-    "test.gone", 1u, 0u, "", s_gone_ops, 1u, NULL, 0u, NULL, 0u
+    "test.gone", {1u, 0u, 0u, 0u}, "Transient test capability", s_gone_ops, 1u, NULL, 0u, NULL, 0u
 };
 
 static cnet_status disp_plug_init(cnet_ctx *ctx, const cnet_host *host, void **state)
@@ -275,11 +296,27 @@ static cnet_status disp_plug_init(cnet_ctx *ctx, const cnet_host *host, void **s
     ds->ctx = ctx;
     ds->host = host;
     cnet_status st = host->ability_register(ctx, &s_disp_abil, ds, &ds->abil);
-    if (st != CNET_OK) {
-        free(ds);
-        return st;
+    if (st == CNET_OK) {
+        for (uint16_t iid = 1u; iid <= 3u && st == CNET_OK; iid++) {
+            cnet_inst_h *ih = NULL;
+            cnet_instance_def def = {iid, NULL, NULL, 0u};
+            st = host->instance_register(ctx, &def, &ih);
+            if (st == CNET_OK) {
+                st = host->instance_bind(ctx, ih, ds->abil);
+            }
+        }
     }
-    st = host->ability_register(ctx, &s_gone_abil, ds, &ds->gone_abil);
+    if (st == CNET_OK) {
+        st = host->ability_register(ctx, &s_gone_abil, ds, &ds->gone_abil);
+        if (st == CNET_OK) {
+            cnet_inst_h *ih0 = NULL;
+            cnet_instance_def def0 = {0u, "node", NULL, 0u};
+            st = host->instance_register(ctx, &def0, &ih0);
+            if (st == CNET_OK) {
+                st = host->instance_bind(ctx, ih0, ds->gone_abil);
+            }
+        }
+    }
     if (st != CNET_OK) {
         free(ds);
         return st;
@@ -423,8 +460,8 @@ static void test_call_reply_golden_transcript_exact(void)
     TEST_ASSERT_NOT_NULL(sa);
     sa->next_call_id = 7u;
 
-    /* Call gpio(aid=2).write(op=1) inst=1 deadline=100ms args=[1] */
-    uint8_t args_cbor[2] = {0x81u, 0x01u};
+    /* Call gpio(aid=2).write(op=1) inst=1 op_timeout=100ms args={1: 1} */
+    uint8_t args_cbor[3] = {0xA1u, 0x01u, 0x01u};
     call_rec rec = {0};
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 2u, 1u, 1u, args_cbor, sizeof(args_cbor),
                                                   100u, on_call_res, &rec));
@@ -564,15 +601,15 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
     {
         cnet_sstate saved_state = sb->state;
         sb->state = CNET_SS_OFFERING;
-        uint8_t empty[1] = {0x80u};
-        cnet_msg_call mc = {900u, disp_aid, 1u, 3u, 100u, empty, sizeof(empty)};
+        uint8_t empty[1] = {0xA0u};
+        cnet_msg_call mc = {900u, disp_aid, 1u, 3u, empty, sizeof(empty), 100u};
         cnet_dispatch_call(&b, sb, &mc); /* must safely drop */
         sb->state = saved_state;
     }
 
     /* Step 5: bad instance (9 outside 1-3) -> E_NOENT */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 9u, 2u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 9u, 2u, (const uint8_t *)"\xA1\x01\x00", 3u, 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
 
@@ -584,7 +621,7 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
 
     /* Step 6: :ro export blocks MUTATING op -> E_PERM */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 6u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 6u, (const uint8_t *)"\xA1\x01\x00", 3u, 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(CNET_E_PERM, rec.st);
 
@@ -598,10 +635,11 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
     const cnet_status in_codes[] = {CNET_OK, CNET_E_PERM, CNET_E_NOENT, CNET_E_ARGS, CNET_E_BUSY, CNET_E_IO, CNET_E_UNSUPPORTED, CNET_E_NOMEM};
     const cnet_status exp_codes[] = {CNET_OK, CNET_E_PERM, CNET_E_NOENT, CNET_E_ARGS, CNET_E_BUSY, CNET_E_IO, CNET_E_UNSUPPORTED, CNET_E_IO};
     for (size_t i = 0u; i < sizeof(in_codes) / sizeof(in_codes[0]); i++) {
-        uint8_t abuf[8];
+        uint8_t abuf[16];
         cbor_w aw;
         cbor_w_init(&aw, abuf, sizeof(abuf));
-        cbor_w_array(&aw, 1u);
+        cbor_w_map(&aw, 1u);
+        cbor_w_uint(&aw, 1u);
         cbor_w_int(&aw, in_codes[i]);
         memset(&rec, 0, sizeof(rec));
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 2u, abuf, cbor_w_len(&aw), 100u, on_call_res, &rec));
@@ -612,16 +650,22 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
 
     /* Typed arg/reply round-trip with optional arg omitted (keeps default 77) and integer passed to f64 */
     {
-        uint8_t abuf[64];
+        uint8_t abuf[96];
         cbor_w aw;
         cbor_w_init(&aw, abuf, sizeof(abuf));
-        cbor_w_array(&aw, 6u);
+        cbor_w_map(&aw, 6u);
+        cbor_w_uint(&aw, 1u);
         cbor_w_uint(&aw, 123456789012ull);
+        cbor_w_uint(&aw, 2u);
         cbor_w_int(&aw, -42);
+        cbor_w_uint(&aw, 3u);
         cbor_w_bool(&aw, true);
+        cbor_w_uint(&aw, 4u);
         cbor_w_int(&aw, -5); /* integer accepted by f64 arg reader */
+        cbor_w_uint(&aw, 5u);
         cbor_w_cstr(&aw, "hi");
         const uint8_t rawb[3] = {0xAAu, 0xBBu, 0xCCu};
+        cbor_w_uint(&aw, 6u);
         cbor_w_bstr(&aw, rawb, sizeof(rawb));
 
         memset(&rec, 0, sizeof(rec));
@@ -652,6 +696,31 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
         TEST_ASSERT_TRUE(cbor_r_uint(&rr, &uopt) && uopt == 77u);
     }
 
+    /* Keyed optional skipping: pass {1: 9, 3: 500}, skipping key 2 -> b keeps default 55, c becomes 500! */
+    {
+        uint8_t abuf[32];
+        cbor_w aw;
+        cbor_w_init(&aw, abuf, sizeof(abuf));
+        cbor_w_map(&aw, 2u);
+        cbor_w_uint(&aw, 1u);
+        cbor_w_uint(&aw, 9u);
+        cbor_w_uint(&aw, 3u);
+        cbor_w_uint(&aw, 500u);
+        memset(&rec, 0, sizeof(rec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 8u, abuf, cbor_w_len(&aw), 0u, on_call_res, &rec));
+        pump_all(&a, &b, &pair);
+        TEST_ASSERT_TRUE(rec.done);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+        cbor_r rr;
+        cbor_r_init(&rr, rec.res, rec.res_len);
+        size_t n = 0u;
+        uint64_t a_out = 0u, b_out = 0u, c_out = 0u;
+        TEST_ASSERT_TRUE(cbor_r_array(&rr, &n) && n == 3u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &a_out) && a_out == 9u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &b_out) && b_out == 55u);
+        TEST_ASSERT_TRUE(cbor_r_uint(&rr, &c_out) && c_out == 500u);
+    }
+
     /* Deadline overrun -> E_TIMEOUT */
     memset(&rec, 0, sizeof(rec));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 3u, NULL, 0u, 100u, on_call_res, &rec));
@@ -661,14 +730,14 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
 
     /* Results overflow -> CNET_E_OVERFLOW mapped to CNET_E_IO */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\x81\x00", 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\xA1\x01\x00", 3u, 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_TRUE(rec.done);
     TEST_ASSERT_EQUAL_INT(CNET_E_IO, rec.st);
 
     /* Results exact space() fits -> CNET_OK */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\x81\x01", 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 4u, (const uint8_t *)"\xA1\x01\x01", 3u, 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_TRUE(rec.done);
     TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
@@ -692,7 +761,7 @@ static void test_blocking_cancel_timeout_close_and_concurrent(void)
 
     /* 1) BLOCKING op completes asynchronously via worker -> CALL_DONE */
     call_rec rec = {0};
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x07", 2u, 500u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\xA1\x01\x07", 3u, 500u, on_call_res, &rec));
     pump_steps_no_workers(&a, &b, &pair);
     TEST_ASSERT_FALSE(rec.done);
     TEST_ASSERT_EQUAL_INT(0, ds->blocking_runs);
@@ -715,7 +784,7 @@ static void test_blocking_cancel_timeout_close_and_concurrent(void)
     sim_link_set_tap(&pair, tap_cb, &tap);
     uint32_t cancel_cid = sa->next_call_id;
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x08", 2u, 500u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\xA1\x01\x08", 3u, 500u, on_call_res, &rec));
     uint8_t cbuf[16];
     cbor_w cw;
     cbor_w_init(&cw, cbuf, sizeof(cbuf));
@@ -753,11 +822,11 @@ static void test_blocking_cancel_timeout_close_and_concurrent(void)
         memset(many, 0, sizeof(many));
         for (size_t i = 0u; i < CNET_MAX_CALLS; i++) {
             TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u,
-                                                          (const uint8_t *)"\x81\x01", 2u, 2000u,
+                                                          (const uint8_t *)"\xA1\x01\x01", 3u, 2000u,
                                                           on_call_res, &many[i]));
         }
         TEST_ASSERT_EQUAL_INT(CNET_E_BUSY, cnet_core_call(&a, sa, disp_aid, 1u, 5u,
-                                                          (const uint8_t *)"\x81\x01", 2u, 2000u,
+                                                          (const uint8_t *)"\xA1\x01\x01", 3u, 2000u,
                                                           on_call_res, &many[CNET_MAX_CALLS]));
         pump_all(&a, &b, &pair);
         for (size_t i = 0u; i < CNET_MAX_CALLS; i++) {
@@ -769,22 +838,23 @@ static void test_blocking_cancel_timeout_close_and_concurrent(void)
     /* 5) Oversize CALL exceeding peer_max_frame -> CNET_E_OVERFLOW */
     {
         static uint8_t big_args[CNET_MAX_PAYLOAD];
-        big_args[0] = 0x81u;
-        big_args[1] = 0x59u;
-        big_args[2] = 0x02u;
-        big_args[3] = 0x00u; /* 512 bytes > LITE max_frame=512 (even in FULL, wire > peer? Wait: setup_disp_pair uses CNET_MAX_FRAME) */
+        big_args[0] = 0xA1u;
+        big_args[1] = 0x01u;
+        big_args[2] = 0x59u;
+        big_args[3] = 0x02u;
+        big_args[4] = 0x00u; /* {1: 512B} */
         size_t need = (sa->peer_max_frame > 10u) ? sa->peer_max_frame : CNET_MAX_FRAME;
         if (need + 10u < sizeof(big_args)) {
-            big_args[2] = (uint8_t)(need >> 8);
-            big_args[3] = (uint8_t)(need & 0xFFu);
+            big_args[3] = (uint8_t)(need >> 8);
+            big_args[4] = (uint8_t)(need & 0xFFu);
             TEST_ASSERT_EQUAL_INT(CNET_E_OVERFLOW,
-                                  cnet_core_call(&a, sa, disp_aid, 1u, 1u, big_args, need + 4u, 100u, on_call_res, &rec));
+                                  cnet_core_call(&a, sa, disp_aid, 1u, 1u, big_args, need + 5u, 100u, on_call_res, &rec));
         }
     }
 
     /* 6) Session closed BEFORE CALL_DONE arrives -> dropped without crash, caller failed with E_PEERLOST */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\x81\x09", 2u, 500u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\xA1\x01\x09", 3u, 500u, on_call_res, &rec));
     pump_steps_no_workers(&a, &b, &pair);
     cnet_sess_close(&b, sb, CNET_E_PEERLOST, true);
     cnet_pal_sim_run_workers();
@@ -844,7 +914,7 @@ static void test_core_ability_and_call_by_name(void)
 
     /* core.list_abilities (aid 0, op 3) */
     for (uint8_t idx = 0u; idx < sa->n_peer_abil; idx++) {
-        uint8_t abuf[2] = {0x81u, idx};
+        uint8_t abuf[3] = {0xA1u, 0x01u, idx};
         memset(&rec, 0, sizeof(rec));
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 3u, abuf, sizeof(abuf), 100u, on_call_res, &rec));
         pump_all(&a, &b, &pair);
@@ -863,7 +933,7 @@ static void test_core_ability_and_call_by_name(void)
     }
     /* One past end -> CNET_E_NOENT */
     {
-        uint8_t abuf[2] = {0x81u, sa->n_peer_abil};
+        uint8_t abuf[3] = {0xA1u, 0x01u, sa->n_peer_abil};
         memset(&rec, 0, sizeof(rec));
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, 0u, 0u, 3u, abuf, sizeof(abuf), 100u, on_call_res, &rec));
         pump_all(&a, &b, &pair);
@@ -917,9 +987,9 @@ static void test_events_and_sim_scenarios(void)
     uint16_t gpio_aid = cnet_peer_find_ability(sa, "cnet.gpio")->aid;
 
     /* S7: emit_event to specific session and CNET_SESSION_ALL */
-    uint8_t s_arg[4] = {0x81u, (uint8_t)sb->index};
+    uint8_t s_arg[3] = {0xA1u, 0x01u, (uint8_t)sb->index};
     call_rec rec = {0};
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 2u, 7u, s_arg, 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 2u, 7u, s_arg, sizeof(s_arg), 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
     TEST_ASSERT_EQUAL_INT(1, er.count);
@@ -927,16 +997,16 @@ static void test_events_and_sim_scenarios(void)
     TEST_ASSERT_EQUAL_UINT16(2u, er.inst);
     TEST_ASSERT_EQUAL_UINT8(1u, er.ev_id);
 
-    uint8_t all_arg[4] = {0x81u, 0x19u, 0xFFu, 0xFFu}; /* [0xFFFF] */
+    uint8_t all_arg[5] = {0xA1u, 0x01u, 0x19u, 0xFFu, 0xFFu}; /* {1: 0xFFFF} */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 3u, 7u, all_arg, 4u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 3u, 7u, all_arg, sizeof(all_arg), 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(2, er.count);
 
     /* S4: gpio.write(level=1, hold_ms=500) -> read 1 -> advance 600ms -> read 0 */
-    uint8_t wargs[5] = {0x82u, 0x01u, 0x19u, 0x01u, 0xF4u}; /* [1, 500] */
+    uint8_t wargs[7] = {0xA2u, 0x01u, 0x01u, 0x02u, 0x19u, 0x01u, 0xF4u}; /* {1: 1, 2: 500} */
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 1u, 1u, wargs, 5u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 1u, 1u, wargs, sizeof(wargs), 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
 
@@ -956,7 +1026,7 @@ static void test_events_and_sim_scenarios(void)
     /* S5: gpio.write(level=1) then drop connection -> on_peer_lost resets pin 2 to 0 */
     testfix_reset_stats();
     memset(&rec, 0, sizeof(rec));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 2u, 1u, (const uint8_t *)"\x81\x01", 2u, 100u, on_call_res, &rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, gpio_aid, 2u, 1u, (const uint8_t *)"\xA1\x01\x01", 3u, 100u, on_call_res, &rec));
     pump_all(&a, &b, &pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
     testfix_stats_t view = testfix_stats();
@@ -1012,6 +1082,139 @@ static void test_events_and_sim_scenarios(void)
     }
 }
 
+static cnet_status op_hetero_ping(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                  cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx;
+    (void)user;
+    (void)args;
+    return cnet_reply_u16(reply, call->instance);
+}
+
+static cnet_status hetero_plug_init(cnet_ctx *ctx, const cnet_host *host, void **state)
+{
+    (void)state;
+    static const cnet_op basic_ops[2] = {
+        {1u, "op1", "", "inst:u16", 0u, op_hetero_ping},
+        {2u, "op2", "", "inst:u16", 0u, op_hetero_ping},
+    };
+    static const cnet_op ext_ops[8] = {
+        {1u, "ext1", "", "inst:u16", 0u, op_hetero_ping},
+        {2u, "ext2", "", "inst:u16", 0u, op_hetero_ping},
+        {3u, "ext3", "", "inst:u16", 0u, op_hetero_ping},
+        {4u, "ext4", "", "inst:u16", 0u, op_hetero_ping},
+        {5u, "ext5", "", "inst:u16", 0u, op_hetero_ping},
+        {6u, "ext6", "", "inst:u16", 0u, op_hetero_ping},
+        {7u, "ext7", "", "inst:u16", 0u, op_hetero_ping},
+        {8u, "ext8", "", "inst:u16", 0u, op_hetero_ping},
+    };
+    static const cnet_ability ab_basic = {"custom.basic", {1u, 0u, 0u, 0u}, "Basic test operations", basic_ops, 2u, NULL, 0u, NULL, 0u};
+    static const cnet_ability ab_ext = {"custom.ext", {1u, 0u, 0u, 0u}, "Extended test operations", ext_ops, 8u, NULL, 0u, NULL, 0u};
+
+    cnet_abil_h *h_basic = NULL, *h_ext = NULL;
+    cnet_inst_h *i1 = NULL, *i2 = NULL;
+    cnet_instance_def d1 = {1u, "inst1", NULL, 0u};
+    cnet_instance_def d2 = {2u, "inst2", NULL, 0u};
+
+    cnet_status rc = host->ability_register(ctx, &ab_basic, NULL, &h_basic);
+    if (rc == CNET_OK) rc = host->ability_register(ctx, &ab_ext, NULL, &h_ext);
+    if (rc == CNET_OK) rc = host->instance_register(ctx, &d1, &i1);
+    if (rc == CNET_OK) rc = host->instance_register(ctx, &d2, &i2);
+    if (rc == CNET_OK) rc = host->instance_bind(ctx, i1, h_basic);
+    if (rc == CNET_OK) rc = host->instance_bind(ctx, i2, h_basic);
+    if (rc == CNET_OK) rc = host->instance_bind(ctx, i2, h_ext);
+    return rc;
+}
+
+static void test_heterogeneous_instance_dispatch(void)
+{
+    static const cnet_plugin p_het = {
+        CNET_ABI_VERSION, sizeof(cnet_plugin), "het", "1.0", hetero_plug_init, NULL, NULL, NULL
+    };
+    sim_link_pair pair;
+    sim_link_pair_init(&pair);
+    static const char *all_star[] = {"*"};
+    static cnet_export_rule rule = {NULL, all_star, 1u};
+    const cnet_plugin *ta[] = {sim_link_plugin_a(&pair), NULL};
+    const cnet_plugin *tb[] = {sim_link_plugin_b(&pair), &p_het, NULL};
+
+    cnet_core a, b;
+    cnet_config ca = {0}, cb = {0};
+    strcpy(ca.name, "client");
+    ca.node_id[7] = 10u;
+    ca.auth_mode = CNET_AUTH_PSK;
+    memset(ca.psk, 0x66, 32u);
+    ca.psk_len = 32u;
+    ca.static_plugins = ta;
+
+    strcpy(cb.name, "server");
+    cb.node_id[7] = 11u;
+    cb.auth_mode = CNET_AUTH_PSK;
+    memset(cb.psk, 0x66, 32u);
+    cb.psk_len = 32u;
+    cb.export_rules = &rule;
+    cb.n_export_rules = 1u;
+    cb.static_plugins = tb;
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&b));
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
+    pump_all(&a, &b, &pair);
+
+    cnet_session *sa = cnet_core_find_session(&a, "server");
+    TEST_ASSERT_NOT_NULL(sa);
+    const cnet_peer_abil *p_basic = cnet_peer_find_ability(sa, "custom.basic");
+    const cnet_peer_abil *p_ext = cnet_peer_find_ability(sa, "custom.ext");
+    TEST_ASSERT_NOT_NULL(p_basic);
+    TEST_ASSERT_NOT_NULL(p_ext);
+    const cnet_peer_inst *pi1 = cnet_peer_find_instance(sa, 1u);
+    const cnet_peer_inst *pi2 = cnet_peer_find_instance(sa, 2u);
+    TEST_ASSERT_NOT_NULL(pi1);
+    TEST_ASSERT_NOT_NULL(pi2);
+    TEST_ASSERT_EQUAL_UINT8(1u, pi1->n_aids);
+    TEST_ASSERT_TRUE(cnet_peer_inst_has_ability(pi1, p_basic->aid));
+    TEST_ASSERT_FALSE(cnet_peer_inst_has_ability(pi1, p_ext->aid));
+    TEST_ASSERT_EQUAL_UINT8(2u, pi2->n_aids);
+    TEST_ASSERT_TRUE(cnet_peer_inst_has_ability(pi2, p_basic->aid));
+    TEST_ASSERT_TRUE(cnet_peer_inst_has_ability(pi2, p_ext->aid));
+
+    /* Calling custom.basic/1 works, calling custom.ext/1 returns E_NOENT cleanly */
+    call_rec rec = {0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, p_basic->aid, 1u, 2u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, p_ext->aid, 1u, 8u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT, rec.st);
+
+    /* Calling custom.ext op 8 on instance 2 works! */
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, p_ext->aid, 2u, 8u, NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+    TEST_ASSERT_EQUAL_UINT8(0x81u, rec.res[0]);
+    TEST_ASSERT_EQUAL_UINT8(2u, rec.res[1]);
+
+#if CNET_KEEP_PEER_DESC
+    /* call_by_name rejects custom.ext on instance 1 directly, succeeds on instance 2 */
+    TEST_ASSERT_EQUAL_INT(CNET_E_NOENT,
+                          cnet_core_call_by_name(&a, "server", "custom.ext", 1u, "ext8", NULL, 0u, 100u, on_call_res, &rec));
+    memset(&rec, 0, sizeof(rec));
+    TEST_ASSERT_EQUAL_INT(CNET_OK,
+                          cnet_core_call_by_name(&a, "server", "custom.ext", 2u, "ext8", NULL, 0u, 100u, on_call_res, &rec));
+    pump_all(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, rec.st);
+#endif
+
+    cnet_core_deinit(&a);
+    cnet_core_deinit(&b);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1022,5 +1225,6 @@ int main(void)
     RUN_TEST(test_blocking_cancel_timeout_close_and_concurrent);
     RUN_TEST(test_core_ability_and_call_by_name);
     RUN_TEST(test_events_and_sim_scenarios);
+    RUN_TEST(test_heterogeneous_instance_dispatch);
     return UNITY_END();
 }

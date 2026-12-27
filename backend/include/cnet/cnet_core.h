@@ -131,12 +131,12 @@ void        cnet_core_set_event_sink(cnet_core *c, cnet_event_cb cb, void *user)
 /* ---- calls (core thread) ---- */
 cnet_session *cnet_core_find_session(cnet_core *c, const char *peer_name);
 cnet_status   cnet_core_call(cnet_core *c, cnet_session *s, uint16_t aid, uint16_t inst, uint8_t op_id,
-                             const uint8_t *args_cbor, size_t args_len, uint32_t deadline_ms,
+                             const uint8_t *args_cbor, size_t args_len, uint32_t op_timeout_ms,
                              cnet_call_cb cb, void *user);
 /* By name: resolves the ability/op in the peer table; FULL profile encodes "name=value" args from the stored
  * descriptor signature (cnet_sig_encode_kv). LITE returns CNET_E_UNSUPPORTED (callers use ids). */
 cnet_status   cnet_core_call_by_name(cnet_core *c, const char *peer, const char *ability, uint16_t inst,
-                                     const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                                     const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                                      cnet_call_cb cb, void *user);
 
 /* ---------------------------------------------------------------- internal API (module boundaries) */

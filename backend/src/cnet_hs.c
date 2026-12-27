@@ -58,6 +58,59 @@ static cnet_status handle_duplicate_sessions(cnet_core *c, cnet_session *s)
     return CNET_OK;
 }
 
+static void peer_abil_upsert(cnet_session *s, const cnet_peer_abil *pa)
+{
+    for (uint8_t i = 0u; i < s->n_peer_abil; i++) {
+        if (s->peer_abil[i].aid == pa->aid) {
+            s->peer_abil[i] = *pa;
+            return;
+        }
+    }
+    if (s->n_peer_abil < CNET_MAX_PEER_ABILITIES) {
+        s->peer_abil[s->n_peer_abil++] = *pa;
+    }
+}
+
+static void peer_inst_upsert(cnet_session *s, const cnet_peer_inst *pi)
+{
+    for (uint8_t i = 0u; i < s->n_peer_inst; i++) {
+        if (s->peer_inst[i].id == pi->id) {
+            s->peer_inst[i] = *pi;
+            return;
+        }
+    }
+    if (s->n_peer_inst < CNET_MAX_PEER_INSTANCES) {
+        s->peer_inst[s->n_peer_inst++] = *pi;
+    }
+}
+
+static cnet_status decode_descriptors_into_session(cbor_r *r, size_t n_items, cnet_session *s,
+                                                 uint16_t *added_aids, size_t *n_added_aids,
+                                                 uint16_t *added_insts, size_t *n_added_insts)
+{
+    for (size_t i = 0u; i < n_items; i++) {
+        cnet_peer_desc_item item;
+        cnet_status st = cnet_peer_desc_decode(r, &item);
+        if (st != CNET_OK) {
+            return st;
+        }
+        if (item.kind == CNET_DESC_ABILITY) {
+            peer_abil_upsert(s, &item.u.abil);
+            if (added_aids && n_added_aids && *n_added_aids < CNET_MAX_PEER_ABILITIES) {
+                added_aids[(*n_added_aids)++] = item.u.abil.aid;
+            }
+        } else if (item.kind == CNET_DESC_INSTANCE) {
+            peer_inst_upsert(s, &item.u.inst);
+            if (added_insts && n_added_insts && *n_added_insts < CNET_MAX_PEER_INSTANCES) {
+                added_insts[(*n_added_insts)++] = item.u.inst.id;
+            }
+        } else {
+            return CNET_E_PROTO;
+        }
+    }
+    return CNET_OK;
+}
+
 #if CNET_KEEP_PEER_DESC
 static void cache_path(const uint8_t hash[CNET_HASH_LEN], char *out, size_t cap, bool ensure_dir)
 {
@@ -148,22 +201,14 @@ static cnet_status cache_load_into_session(const cnet_core *c, cnet_session *s, 
         s->peer_desc_len = 0u;
     }
     s->n_peer_abil = 0u;
+    s->n_peer_inst = 0u;
 
     cbor_r r;
     cbor_r_init(&r, buf, len);
     while (!cbor_r_at_end(&r)) {
-        if (s->n_peer_abil >= CNET_MAX_PEER_ABILITIES) {
-            cnet_peer_abil drop;
-            if (cnet_peer_abil_decode(&r, &drop) != CNET_OK) {
-                free(buf);
-                return CNET_E_PROTO;
-            }
-        } else {
-            if (cnet_peer_abil_decode(&r, &s->peer_abil[s->n_peer_abil]) != CNET_OK) {
-                free(buf);
-                return CNET_E_PROTO;
-            }
-            s->n_peer_abil++;
+        if (decode_descriptors_into_session(&r, 1u, s, NULL, NULL, NULL, NULL) != CNET_OK) {
+            free(buf);
+            return CNET_E_PROTO;
         }
     }
 
@@ -323,6 +368,54 @@ static size_t offer_header_len(size_t group_count)
     return cbor_w_len(&w);
 }
 
+#define CNET_MAX_OFFER_ITEMS (CNET_MAX_LOCAL_ABILITIES + CNET_MAX_LOCAL_INSTANCES)
+
+typedef struct hs_offer_item {
+    uint8_t  kind;
+    uint16_t slot;
+} hs_offer_item;
+
+static void snapshot_sent_insts(const cnet_core *c, uint32_t export_mask,
+                                cnet_sent_inst *out, uint8_t *n_out,
+                                size_t *slots_out)
+{
+    size_t idx[CNET_MAX_LOCAL_INSTANCES];
+    size_t n = 0u;
+    for (size_t s = 0u; s < CNET_MAX_LOCAL_INSTANCES; s++) {
+        if (c->abil.insts[s].in_use &&
+            cnet_inst_exported_mask(&c->abil, s, export_mask) != 0u) {
+            idx[n++] = s;
+        }
+    }
+    for (size_t i = 1u; i < n; i++) {
+        size_t key = idx[i];
+        size_t j = i;
+        while (j > 0u && c->abil.insts[idx[j - 1u]].id > c->abil.insts[key].id) {
+            idx[j] = idx[j - 1u];
+            j--;
+        }
+        idx[j] = key;
+    }
+    for (size_t i = 0u; i < n; i++) {
+        size_t s = idx[i];
+        out[i].id = c->abil.insts[s].id;
+        out[i].abil_mask = cnet_inst_exported_mask(&c->abil, s, export_mask);
+        if (slots_out) {
+            slots_out[i] = s;
+        }
+    }
+    *n_out = (uint8_t)n;
+}
+
+static cnet_status encode_offer_item(const cnet_abil_table *t, const hs_offer_item *it,
+                                     uint32_t export_mask, cbor_w *w)
+{
+    if (it->kind == CNET_DESC_ABILITY) {
+        return cnet_abil_encode_descriptor(&t->items[it->slot], w);
+    }
+    return cnet_inst_encode_descriptor(t, it->slot, export_mask, w);
+}
+
 cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
 {
     if (!c || !s) {
@@ -334,6 +427,10 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
     if (st != CNET_OK) {
         return st;
     }
+
+    size_t inst_slots[CNET_MAX_LOCAL_INSTANCES];
+    snapshot_sent_insts(c, s->exported_mask, s->sent_insts, &s->n_sent_insts, inst_slots);
+    s->sent_abil_ver = c->abil.version;
 
     if (s->peer_cache_hit && memcmp(s->own_hash, s->adv_hash, CNET_HASH_LEN) == 0) {
         s->own_chunks_total = 1u;
@@ -354,14 +451,14 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
     }
 
     const cnet_local_abil *sel[CNET_MAX_LOCAL_ABILITIES];
-    size_t n = 0u;
+    size_t n_abils = 0u;
     for (size_t i = 0u; i < CNET_MAX_LOCAL_ABILITIES; i++) {
         const cnet_local_abil *a = &c->abil.items[i];
         if (a->in_use && a->alive && (s->exported_mask & (1u << a->index)) != 0u) {
-            sel[n++] = a;
+            sel[n_abils++] = a;
         }
     }
-    for (size_t i = 1u; i < n; i++) {
+    for (size_t i = 1u; i < n_abils; i++) {
         const cnet_local_abil *key = sel[i];
         size_t j = i;
         while (j > 0u && sel[j - 1u]->aid > key->aid) {
@@ -369,6 +466,19 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
             j--;
         }
         sel[j] = key;
+    }
+
+    hs_offer_item items[CNET_MAX_OFFER_ITEMS];
+    size_t n = 0u;
+    for (size_t i = 0u; i < n_abils; i++) {
+        items[n].kind = CNET_DESC_ABILITY;
+        items[n].slot = sel[i]->index;
+        n++;
+    }
+    for (size_t i = 0u; i < s->n_sent_insts; i++) {
+        items[n].kind = CNET_DESC_INSTANCE;
+        items[n].slot = (uint16_t)inst_slots[i];
+        n++;
     }
 
     if (n == 0u) {
@@ -397,12 +507,12 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
         limit = CNET_MAX_PAYLOAD;
     }
 
-    size_t desc_lens[CNET_MAX_LOCAL_ABILITIES];
+    size_t desc_lens[CNET_MAX_OFFER_ITEMS];
     for (size_t i = 0u; i < n; i++) {
         uint8_t tmp[1024];
         cbor_w tw;
         cbor_w_init(&tw, tmp, sizeof(tmp));
-        st = cnet_abil_encode_descriptor(sel[i], &tw);
+        st = encode_offer_item(&c->abil, &items[i], s->exported_mask, &tw);
         if (st != CNET_OK) {
             return st;
         }
@@ -412,9 +522,8 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
         }
     }
 
-    /* Plan chunks greedily matching Appendix C plan_chunks */
-    uint8_t chunk_start[CNET_MAX_LOCAL_ABILITIES];
-    uint8_t chunk_len[CNET_MAX_LOCAL_ABILITIES];
+    uint8_t chunk_start[CNET_MAX_OFFER_ITEMS];
+    uint8_t chunk_len[CNET_MAX_OFFER_ITEMS];
     uint8_t n_chunks = 0u;
 
     size_t cur_start = 0u;
@@ -455,7 +564,7 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
             return st;
         }
         for (size_t k = 0u; k < chunk_len[ci]; k++) {
-            st = cnet_abil_encode_descriptor(sel[chunk_start[ci] + k], &w);
+            st = encode_offer_item(&c->abil, &items[chunk_start[ci] + k], s->exported_mask, &w);
             if (st != CNET_OK) {
                 return st;
             }
@@ -757,6 +866,7 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
             if (mo.chunk_idx == 0u) {
                 s->peer_chunks_total = mo.chunk_count;
                 s->n_peer_abil = 0u;
+                s->n_peer_inst = 0u;
 #if CNET_KEEP_PEER_DESC
                 if (s->peer_desc) {
                     free(s->peer_desc);
@@ -779,20 +889,9 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
 #endif
             } else {
                 const uint8_t *desc_start = r.p;
-                for (size_t i = 0u; i < mo.n_desc; i++) {
-                    if (s->n_peer_abil >= CNET_MAX_PEER_ABILITIES) {
-                        cnet_peer_abil drop;
-                        st = cnet_peer_abil_decode(&r, &drop);
-                        if (st != CNET_OK) {
-                            return st;
-                        }
-                    } else {
-                        st = cnet_peer_abil_decode(&r, &s->peer_abil[s->n_peer_abil]);
-                        if (st != CNET_OK) {
-                            return st;
-                        }
-                        s->n_peer_abil++;
-                    }
+                st = decode_descriptors_into_session(&r, mo.n_desc, s, NULL, NULL, NULL, NULL);
+                if (st != CNET_OK) {
+                    return st;
                 }
                 const uint8_t *desc_end = r.p;
                 if (!cbor_r_at_end(&r)) {
@@ -864,17 +963,17 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
 }
 
 #if CNET_KEEP_PEER_DESC
-static bool aid_in_list(uint16_t aid, const uint16_t *list, size_t n)
+static bool id_in_list(uint16_t id, const uint16_t *list, size_t n)
 {
     for (size_t i = 0u; i < n; i++) {
-        if (list[i] == aid) {
+        if (list[i] == id) {
             return true;
         }
     }
     return false;
 }
 
-static bool desc_extract_aid(const uint8_t *map_p, size_t map_n, uint16_t *aid_out)
+static bool desc_extract_kind_id(const uint8_t *map_p, size_t map_n, uint8_t *kind_out, uint16_t *id_out)
 {
     cbor_r r;
     cbor_r_init(&r, map_p, map_n);
@@ -882,28 +981,41 @@ static bool desc_extract_aid(const uint8_t *map_p, size_t map_n, uint16_t *aid_o
     if (!cbor_r_map(&r, &npairs)) {
         return false;
     }
+    bool got_k = false, got_id = false;
     for (size_t i = 0u; i < npairs; i++) {
         uint64_t k = 0u;
         if (!cbor_r_uint(&r, &k)) {
             return false;
         }
-        if (k == 1u) {
+        if (k == 0u) {
+            uint64_t v = 0u;
+            if (!cbor_r_uint(&r, &v) || v > 0xFFu) {
+                return false;
+            }
+            *kind_out = (uint8_t)v;
+            got_k = true;
+        } else if (k == 1u) {
             uint64_t v = 0u;
             if (!cbor_r_uint(&r, &v) || v > 0xFFFFu) {
                 return false;
             }
-            *aid_out = (uint16_t)v;
-            return true;
-        }
-        if (!cbor_r_skip(&r)) {
+            *id_out = (uint16_t)v;
+            got_id = true;
+        } else if (!cbor_r_skip(&r)) {
             return false;
+        }
+        if (got_k && got_id) {
+            return true;
         }
     }
     return false;
 }
 
-static cnet_status update_peer_desc_set(cnet_session *s, const uint16_t *removed, size_t n_removed,
-                                        const uint16_t *added_aids, size_t n_added,
+static cnet_status update_peer_desc_set(cnet_session *s,
+                                        const uint16_t *rem_aids, size_t n_rem_aids,
+                                        const uint16_t *rem_insts, size_t n_rem_insts,
+                                        const uint16_t *added_aids, size_t n_added_aids,
+                                        const uint16_t *added_insts, size_t n_added_insts,
                                         const uint8_t *added_raw, size_t added_raw_len)
 {
     size_t max_len = s->peer_desc_len + added_raw_len;
@@ -923,9 +1035,17 @@ static cnet_status update_peer_desc_set(cnet_session *s, const uint16_t *removed
                 free(nbuf);
                 return CNET_E_PROTO;
             }
-            uint16_t aid = 0u;
-            bool has = desc_extract_aid(mp, mn, &aid);
-            if (!has || (!aid_in_list(aid, removed, n_removed) && !aid_in_list(aid, added_aids, n_added))) {
+            uint8_t kind = 0u;
+            uint16_t id = 0u;
+            bool drop = false;
+            if (desc_extract_kind_id(mp, mn, &kind, &id)) {
+                if (kind == CNET_DESC_ABILITY) {
+                    drop = id_in_list(id, rem_aids, n_rem_aids) || id_in_list(id, added_aids, n_added_aids);
+                } else if (kind == CNET_DESC_INSTANCE) {
+                    drop = id_in_list(id, rem_insts, n_rem_insts) || id_in_list(id, added_insts, n_added_insts);
+                }
+            }
+            if (!drop) {
                 memcpy(nbuf + out_len, mp, mn);
                 out_len += mn;
             }
@@ -960,7 +1080,7 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
         return st;
     }
 
-    /* Remove removed aids from s->peer_abil */
+    /* Remove removed aids from s->peer_abil and defensively strip from s->peer_inst */
     for (uint8_t ri = 0u; ri < mu.n_removed; ri++) {
         uint16_t r_aid = mu.removed[ri];
         for (uint8_t pi = 0u; pi < s->n_peer_abil;) {
@@ -973,36 +1093,47 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
                 pi++;
             }
         }
+        for (uint8_t ii = 0u; ii < s->n_peer_inst; ii++) {
+            cnet_peer_inst *inst = &s->peer_inst[ii];
+            for (uint8_t ai = 0u; ai < inst->n_aids;) {
+                if (inst->aids[ai] == r_aid) {
+                    for (uint8_t k = ai; (size_t)k + 1u < inst->n_aids; k++) {
+                        inst->aids[k] = inst->aids[k + 1u];
+                    }
+                    inst->n_aids--;
+                } else {
+                    ai++;
+                }
+            }
+        }
+    }
+
+    /* Remove removed instances from s->peer_inst */
+    for (uint8_t ri = 0u; ri < mu.n_removed_insts; ri++) {
+        uint16_t r_id = mu.removed_insts[ri];
+        for (uint8_t ii = 0u; ii < s->n_peer_inst;) {
+            if (s->peer_inst[ii].id == r_id) {
+                for (uint8_t k = ii; (size_t)k + 1u < s->n_peer_inst; k++) {
+                    s->peer_inst[k] = s->peer_inst[k + 1u];
+                }
+                s->n_peer_inst--;
+            } else {
+                ii++;
+            }
+        }
     }
 
     const uint8_t *desc_start = r->p;
-#if CNET_KEEP_PEER_DESC
     uint16_t added_aids[CNET_MAX_PEER_ABILITIES];
     size_t n_added_aids = 0u;
-#endif
+    uint16_t added_insts[CNET_MAX_PEER_INSTANCES];
+    size_t n_added_insts = 0u;
 
-    for (size_t i = 0u; i < mu.n_desc; i++) {
-        cnet_peer_abil pa;
-        st = cnet_peer_abil_decode(r, &pa);
-        if (st != CNET_OK) {
-            return st;
-        }
-#if CNET_KEEP_PEER_DESC
-        if (n_added_aids < CNET_MAX_PEER_ABILITIES) {
-            added_aids[n_added_aids++] = pa.aid;
-        }
-#endif
-        bool replaced = false;
-        for (uint8_t pi = 0u; pi < s->n_peer_abil; pi++) {
-            if (s->peer_abil[pi].aid == pa.aid) {
-                s->peer_abil[pi] = pa;
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced && s->n_peer_abil < CNET_MAX_PEER_ABILITIES) {
-            s->peer_abil[s->n_peer_abil++] = pa;
-        }
+    st = decode_descriptors_into_session(r, mu.n_desc, s,
+                                         added_aids, &n_added_aids,
+                                         added_insts, &n_added_insts);
+    if (st != CNET_OK) {
+        return st;
     }
     const uint8_t *desc_end = r->p;
     if (!cbor_r_at_end(r)) {
@@ -1011,7 +1142,11 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
 
 #if CNET_KEEP_PEER_DESC
     if (c->profile == CNET_PROFILE_ID_FULL) {
-        st = update_peer_desc_set(s, mu.removed, mu.n_removed, added_aids, n_added_aids,
+        st = update_peer_desc_set(s,
+                                  mu.removed, mu.n_removed,
+                                  mu.removed_insts, mu.n_removed_insts,
+                                  added_aids, n_added_aids,
+                                  added_insts, n_added_insts,
                                   desc_start, (size_t)(desc_end - desc_start));
         if (st != CNET_OK) {
             return st;
@@ -1019,6 +1154,8 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
         cache_store(c, mu.hash, s->peer_desc, s->peer_desc_len);
     }
 #else
+    (void)added_aids;
+    (void)added_insts;
     (void)desc_start;
     (void)desc_end;
 #endif
@@ -1036,6 +1173,19 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
                           ack, cbor_w_len(&aw));
 }
 
+static bool find_sent_inst(const cnet_sent_inst *arr, uint8_t n, uint16_t id, uint32_t *mask_out)
+{
+    for (uint8_t i = 0u; i < n; i++) {
+        if (arr[i].id == id) {
+            if (mask_out) {
+                *mask_out = arr[i].abil_mask;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 cnet_status cnet_hs_send_update_all(cnet_core *c)
 {
     if (!c || !c->abil.frozen) {
@@ -1043,7 +1193,7 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
     }
     for (size_t si = 0u; si < CNET_MAX_SESSIONS; si++) {
         cnet_session *s = &c->sessions[si];
-        if (s->state != CNET_SS_READY) {
+        if (s->state != CNET_SS_READY || s->sent_abil_ver == c->abil.version) {
             continue;
         }
 
@@ -1054,8 +1204,17 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
         if (cnet_abil_compute_hash(&c->abil, new_mask, new_hash) != CNET_OK) {
             continue;
         }
+
+        cnet_sent_inst new_sent[CNET_MAX_LOCAL_INSTANCES];
+        uint8_t n_new_sent = 0u;
+        size_t new_inst_slots[CNET_MAX_LOCAL_INSTANCES];
+        snapshot_sent_insts(c, new_mask, new_sent, &n_new_sent, new_inst_slots);
+
         if (memcmp(new_hash, s->own_hash, CNET_HASH_LEN) == 0 &&
-            new_mask == s->exported_mask && new_ro == s->ro_mask) {
+            new_mask == s->exported_mask && new_ro == s->ro_mask &&
+            n_new_sent == s->n_sent_insts &&
+            (n_new_sent == 0u || memcmp(new_sent, s->sent_insts, n_new_sent * sizeof(new_sent[0])) == 0)) {
+            s->sent_abil_ver = c->abil.version;
             continue;
         }
 
@@ -1063,8 +1222,8 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
         memset(&mu, 0, sizeof(mu));
         memcpy(mu.hash, new_hash, CNET_HASH_LEN);
 
-        const cnet_local_abil *added[CNET_MAX_LOCAL_ABILITIES];
-        size_t n_added = 0u;
+        const cnet_local_abil *added_abils[CNET_MAX_LOCAL_ABILITIES];
+        size_t n_added_abils = 0u;
 
         for (size_t i = 0u; i < CNET_MAX_LOCAL_ABILITIES; i++) {
             const cnet_local_abil *a = &c->abil.items[i];
@@ -1076,28 +1235,50 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
                     mu.removed[mu.n_removed++] = a->aid;
                 }
             } else if (!old_exp && new_exp) {
-                added[n_added++] = a;
+                added_abils[n_added_abils++] = a;
             }
         }
 
-        /* Sort added descriptors by ascending aid */
-        for (size_t i = 1u; i < n_added; i++) {
-            const cnet_local_abil *key = added[i];
+        for (size_t i = 1u; i < n_added_abils; i++) {
+            const cnet_local_abil *key = added_abils[i];
             size_t j = i;
-            while (j > 0u && added[j - 1u]->aid > key->aid) {
-                added[j] = added[j - 1u];
+            while (j > 0u && added_abils[j - 1u]->aid > key->aid) {
+                added_abils[j] = added_abils[j - 1u];
                 j--;
             }
-            added[j] = key;
+            added_abils[j] = key;
         }
-        mu.n_desc = n_added;
+
+        for (uint8_t i = 0u; i < s->n_sent_insts; i++) {
+            if (!find_sent_inst(new_sent, n_new_sent, s->sent_insts[i].id, NULL)) {
+                if (mu.n_removed_insts < CNET_MAX_PEER_INSTANCES) {
+                    mu.removed_insts[mu.n_removed_insts++] = s->sent_insts[i].id;
+                }
+            }
+        }
+
+        size_t added_inst_slots[CNET_MAX_LOCAL_INSTANCES];
+        size_t n_added_insts = 0u;
+        for (uint8_t i = 0u; i < n_new_sent; i++) {
+            uint32_t old_mask = 0u;
+            bool existed = find_sent_inst(s->sent_insts, s->n_sent_insts, new_sent[i].id, &old_mask);
+            if (!existed || old_mask != new_sent[i].abil_mask ||
+                c->abil.insts[new_inst_slots[i]].last_ver > s->sent_abil_ver) {
+                added_inst_slots[n_added_insts++] = new_inst_slots[i];
+            }
+        }
+
+        mu.n_desc = n_added_abils + n_added_insts;
 
         uint8_t payload[CNET_MAX_PAYLOAD];
         cbor_w w;
         cbor_w_init(&w, payload, sizeof(payload));
         cnet_status st = cnet_wire_enc_update_begin(&w, &mu);
-        for (size_t k = 0u; k < n_added && st == CNET_OK; k++) {
-            st = cnet_abil_encode_descriptor(added[k], &w);
+        for (size_t k = 0u; k < n_added_abils && st == CNET_OK; k++) {
+            st = cnet_abil_encode_descriptor(added_abils[k], &w);
+        }
+        for (size_t k = 0u; k < n_added_insts && st == CNET_OK; k++) {
+            st = cnet_inst_encode_descriptor(&c->abil, added_inst_slots[k], new_mask, &w);
         }
 
         size_t wire_len = cbor_w_len(&w) + CNET_HDR_SIZE + (s->enc ? CNET_TAG_SIZE : 0u);
@@ -1112,6 +1293,11 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
             s->exported_mask = new_mask;
             s->ro_mask = new_ro;
             memcpy(s->own_hash, new_hash, CNET_HASH_LEN);
+            s->n_sent_insts = n_new_sent;
+            if (n_new_sent > 0u) {
+                memcpy(s->sent_insts, new_sent, n_new_sent * sizeof(s->sent_insts[0]));
+            }
+            s->sent_abil_ver = c->abil.version;
         }
     }
     return CNET_OK;

@@ -30,12 +30,13 @@ bool        cnet_inst_contains(const cnet_inst_set *s, uint16_t inst);
 /* ---- signatures ---- */
 cnet_status cnet_sig_syntax_check(const char *sig);                  /* registration-time validation */
 size_t      cnet_sig_count(const char *sig, size_t *n_required);     /* number of items; required = items without "?" */
-/* cbor_array is one complete CBOR array item. CNET_E_ARGS on count/type/range mismatch.
+/* cbor_map is one complete CBOR map item {arg_id: value, ...} (1-based parameter IDs).
+ * CNET_E_ARGS on unknown/duplicate key, missing required parameter, or type/range mismatch.
  * Ranges: u8..u64 / i8..i64 are range-checked; f32/f64 accept any CBOR float or integer;
  * enum accepts an unsigned index < number of identifiers; bool accepts only true/false. */
-cnet_status cnet_sig_check_args(const char *sig, const uint8_t *cbor_array, size_t n);
-/* Builds a CBOR array from "name=value" strings (CLI form). Items are matched by name; order follows the sig.
- * Enum values may be given by identifier or by index. Missing optional trailing items are omitted. */
+cnet_status cnet_sig_check_args(const char *sig, const uint8_t *cbor_map, size_t n);
+/* Builds a CBOR map {arg_id: value, ...} from "name=value" strings (CLI form). Items are matched by name
+ * (or 1-based position); enum values may be given by identifier or index. Omitted optional args are absent. */
 cnet_status cnet_sig_encode_kv(const char *sig, const char *const *kv, size_t n_kv,
                                uint8_t *out, size_t cap, size_t *out_len);
 

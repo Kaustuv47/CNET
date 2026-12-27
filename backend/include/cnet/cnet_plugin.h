@@ -37,12 +37,16 @@ typedef struct cnet_arg_ops {
     cnet_status (*get_f64)  (void *impl, double *v);
     cnet_status (*get_str)  (void *impl, const char **s, size_t *n);      /* not NUL-terminated */
     cnet_status (*get_bytes)(void *impl, const uint8_t **p, size_t *n);
-    size_t      (*remaining)(void *impl);                                 /* arguments left */
+    size_t      (*remaining)(void *impl);                                 /* unread arguments left */
+    bool        (*try_next) (void *impl);                                 /* true if next arg_id present; else advances */
+    void        (*seek)     (void *impl, uint16_t arg_id);                /* position at explicit 1-based arg_id */
 } cnet_arg_ops;
 
 typedef struct cnet_args { const cnet_arg_ops *ops; void *impl; } cnet_args;
 
 static inline size_t cnet_args_remaining(cnet_args *a) { return a->ops->remaining(a->impl); }
+static inline bool   cnet_arg_next_present(cnet_args *a) { return a->ops->try_next(a->impl); }
+static inline void   cnet_arg_seek(cnet_args *a, uint16_t arg_id) { a->ops->seek(a->impl, arg_id); }
 static inline cnet_status cnet_arg_u64(cnet_args *a, uint64_t *v) { return a->ops->get_uint(a->impl, v); }
 static inline cnet_status cnet_arg_u32(cnet_args *a, uint32_t *v)
 {
@@ -76,10 +80,16 @@ static inline cnet_status cnet_arg_bool(cnet_args *a, bool *v) { return a->ops->
 static inline cnet_status cnet_arg_f64(cnet_args *a, double *v) { return a->ops->get_f64(a->impl, v); }
 static inline cnet_status cnet_arg_str(cnet_args *a, const char **s, size_t *n) { return a->ops->get_str(a->impl, s, n); }
 static inline cnet_status cnet_arg_bytes(cnet_args *a, const uint8_t **p, size_t *n) { return a->ops->get_bytes(a->impl, p, n); }
-/* optional trailing arguments: leave *v untouched (keep your default) if the caller omitted it */
-static inline cnet_status cnet_arg_u8_opt(cnet_args *a, uint8_t *v)   { return cnet_args_remaining(a) ? cnet_arg_u8(a, v)  : CNET_OK; }
-static inline cnet_status cnet_arg_u16_opt(cnet_args *a, uint16_t *v) { return cnet_args_remaining(a) ? cnet_arg_u16(a, v) : CNET_OK; }
-static inline cnet_status cnet_arg_u32_opt(cnet_args *a, uint32_t *v) { return cnet_args_remaining(a) ? cnet_arg_u32(a, v) : CNET_OK; }
+/* optional arguments: leave *v untouched (keep your default) if that arg_id was omitted */
+static inline cnet_status cnet_arg_u8_opt   (cnet_args *a, uint8_t *v)  { return cnet_arg_next_present(a) ? cnet_arg_u8(a, v)   : CNET_OK; }
+static inline cnet_status cnet_arg_u16_opt  (cnet_args *a, uint16_t *v) { return cnet_arg_next_present(a) ? cnet_arg_u16(a, v)  : CNET_OK; }
+static inline cnet_status cnet_arg_u32_opt  (cnet_args *a, uint32_t *v) { return cnet_arg_next_present(a) ? cnet_arg_u32(a, v)  : CNET_OK; }
+static inline cnet_status cnet_arg_u64_opt  (cnet_args *a, uint64_t *v) { return cnet_arg_next_present(a) ? cnet_arg_u64(a, v)  : CNET_OK; }
+static inline cnet_status cnet_arg_i32_opt  (cnet_args *a, int32_t *v)  { return cnet_arg_next_present(a) ? cnet_arg_i32(a, v)  : CNET_OK; }
+static inline cnet_status cnet_arg_bool_opt (cnet_args *a, bool *v)     { return cnet_arg_next_present(a) ? cnet_arg_bool(a, v) : CNET_OK; }
+static inline cnet_status cnet_arg_f64_opt  (cnet_args *a, double *v)   { return cnet_arg_next_present(a) ? cnet_arg_f64(a, v)  : CNET_OK; }
+static inline cnet_status cnet_arg_str_opt  (cnet_args *a, const char **s, size_t *n)     { return cnet_arg_next_present(a) ? cnet_arg_str(a, s, n)   : CNET_OK; }
+static inline cnet_status cnet_arg_bytes_opt(cnet_args *a, const uint8_t **p, size_t *n)  { return cnet_arg_next_present(a) ? cnet_arg_bytes(a, p, n) : CNET_OK; }
 
 typedef struct cnet_reply_ops {
     cnet_status (*put_uint) (void *impl, uint64_t v);
@@ -106,13 +116,13 @@ static inline size_t      cnet_reply_space(cnet_reply *r) { return r->ops->space
 
 /* ------------------------------------------------------------------ abilities */
 typedef struct cnet_call {
-    uint16_t    session;      /* core-local session index; stable while the session lives */
-    uint16_t    ability_id;   /* aid on the wire */
-    uint16_t    instance;     /* e.g. the GPIO pin; 0 for singleton abilities */
+    uint16_t    session;        /* core-local session index; stable while the session lives */
+    uint16_t    ability_id;     /* aid on the wire */
+    uint16_t    instance;       /* e.g. the GPIO pin; 0 for singleton abilities */
     uint8_t     op_id;
     uint32_t    call_id;
-    uint32_t    deadline_ms;  /* time budget left at dispatch */
-    const char *peer_name;    /* valid only during the handler call */
+    uint32_t    op_timeout_ms;  /* RPC execution/reply timeout budget at dispatch */
+    const char *peer_name;      /* valid only during the handler call */
 } cnet_call;
 
 typedef cnet_status (*cnet_op_fn)(cnet_ctx *ctx, void *user, const cnet_call *call,
@@ -145,10 +155,19 @@ typedef struct cnet_attr {
     const char    *s;         /* STR value */
 } cnet_attr;
 
+typedef struct cnet_inst_h cnet_inst_h;
+
+typedef struct cnet_instance_def {
+    uint16_t         id;                    /* 0..65535 (0 = node/system root endpoint) */
+    const char      *name;                  /* NULL or "" => unnamed; <= CNET_INST_NAME_MAX */
+    const cnet_attr *attrs;                 /* optional metadata sorted by key */
+    uint8_t          n_attrs;
+} cnet_instance_def;
+
 typedef struct cnet_ability {
-    const char       *name;                 /* "cnet.gpio": [a-z0-9_.]+, <= CNET_ABIL_NAME_MAX */
-    uint8_t           ver_major, ver_minor;
-    const char       *instances;            /* "1-2,4-5,18-19"; "" = singleton */
+    const char       *name;                        /* "cnet.gpio": [a-z0-9_.]+, <= CNET_ABIL_NAME_MAX */
+    uint8_t           version[CNET_ABIL_VER_LEN];  /* 4-byte version: {major, minor, patch, build} */
+    const char       *description;                 /* required 1..CNET_ABIL_DESC_MAX (128) bytes */
     const cnet_op    *ops;     uint8_t n_ops;
     const cnet_evdef *events;  uint8_t n_events;
     const cnet_attr  *attrs;   uint8_t n_attrs;
@@ -185,6 +204,10 @@ typedef struct cnet_host {
     /* --- core thread only (call from init/start/handlers/timer callbacks; elsewhere use run_on_core) --- */
     cnet_status (*ability_register)(cnet_ctx *ctx, const cnet_ability *def, void *user, cnet_abil_h **out);
     cnet_status (*ability_unregister)(cnet_ctx *ctx, cnet_abil_h *h);
+    cnet_status (*instance_register)(cnet_ctx *ctx, const cnet_instance_def *def, cnet_inst_h **out);
+    cnet_status (*instance_unregister)(cnet_ctx *ctx, cnet_inst_h *inst);
+    cnet_status (*instance_bind)(cnet_ctx *ctx, cnet_inst_h *inst, cnet_abil_h *abil);
+    cnet_status (*instance_unbind)(cnet_ctx *ctx, cnet_inst_h *inst, cnet_abil_h *abil);
     cnet_status (*link_register)(cnet_ctx *ctx, const cnet_link_ops *ops, void *user, cnet_link **out);
     cnet_status (*timer_start)(cnet_ctx *ctx, uint32_t ms, bool periodic, void (*cb)(void *), void *user, uint32_t *id_out);
     void        (*timer_cancel)(cnet_ctx *ctx, uint32_t id);

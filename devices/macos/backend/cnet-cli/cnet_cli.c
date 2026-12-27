@@ -277,18 +277,38 @@ static void print_usage(void)
             "  status\n"
             "  peers\n"
             "  abilities <peer>\n"
+            "  instances <peer>\n"
             "  describe <peer> <ability>\n"
-            "  call <peer> <ability>[/<inst>] <op> [k=v ...] [--deadline ms]\n"
+            "  call <peer> <ability>[/<inst>] <op> [k=v ...] [--timeout ms]\n"
             "  watch <peer> <ability>[/<inst>] [event=<name>]\n"
             "  plugins [reload <name>]\n"
             "  shutdown\n");
+}
+
+static int run_peer_query(cnet_client *cli, const char *cmd, const char *peer,
+                          uint8_t *rbuf, size_t rcap)
+{
+    uint8_t pbuf[256];
+    cbor_w pw;
+    cbor_w_init(&pw, pbuf, sizeof(pbuf));
+    cbor_w_map(&pw, 1u);
+    cbor_w_cstr(&pw, "peer");
+    cbor_w_cstr(&pw, peer);
+    size_t rlen = 0u;
+    cnet_status st = cnet_client_request(cli, cmd, pbuf, cbor_w_len(&pw), rbuf, rcap, &rlen, 3000u);
+    if (st == CNET_OK) {
+        print_diag_item(rbuf, rlen);
+        return 0;
+    }
+    fprintf(stderr, "%s error: %s\n", cmd, cnet_status_str(st));
+    return exit_code_for_status(st);
 }
 
 int main(int argc, char **argv)
 {
     bool raw = false;
     const char *sock_path = NULL;
-    uint32_t deadline_ms = 0u;
+    uint32_t op_timeout_ms = 0u;
     const char *pos[64];
     int n_pos = 0;
 
@@ -297,8 +317,8 @@ int main(int argc, char **argv)
             raw = true;
         } else if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
             sock_path = argv[++i];
-        } else if (strcmp(argv[i], "--deadline") == 0 && i + 1 < argc) {
-            deadline_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
+        } else if ((strcmp(argv[i], "--timeout") == 0 || strcmp(argv[i], "--deadline") == 0) && i + 1 < argc) {
+            op_timeout_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage();
             return 0;
@@ -364,24 +384,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "peers error: %s\n", cnet_status_str(st));
             exit_rc = exit_code_for_status(st);
         }
-    } else if (strcmp(sub, "abilities") == 0) {
+    } else if (strcmp(sub, "abilities") == 0 || strcmp(sub, "instances") == 0) {
         if (n_pos < 2) {
             print_usage();
             exit_rc = 1;
         } else {
-            uint8_t pbuf[256];
-            cbor_w pw;
-            cbor_w_init(&pw, pbuf, sizeof(pbuf));
-            cbor_w_map(&pw, 1u);
-            cbor_w_cstr(&pw, "peer");
-            cbor_w_cstr(&pw, pos[1]);
-            st = cnet_client_request(cli, "abilities", pbuf, cbor_w_len(&pw), rbuf, 65536u, &rlen, 3000u);
-            if (st == CNET_OK) {
-                print_diag_item(rbuf, rlen);
-            } else {
-                fprintf(stderr, "abilities error: %s\n", cnet_status_str(st));
-                exit_rc = exit_code_for_status(st);
-            }
+            exit_rc = run_peer_query(cli, sub, pos[1], rbuf, 65536u);
         }
     } else if (strcmp(sub, "describe") == 0) {
         if (n_pos < 3) {
@@ -420,7 +428,7 @@ int main(int argc, char **argv)
                 const char *const *kv = (n_pos > 4) ? &pos[4] : NULL;
                 size_t n_kv = (n_pos > 4) ? (size_t)(n_pos - 4) : 0u;
                 st = cnet_client_call(cli, pos[1], abil, inst, pos[3], kv, n_kv,
-                                      deadline_ms, rbuf, 65536u, &rlen);
+                                      op_timeout_ms, rbuf, 65536u, &rlen);
                 if (raw) {
                     if (rlen > 0u) {
                         print_diag_item(rbuf, rlen);

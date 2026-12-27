@@ -552,3 +552,32 @@ const cnet_peer_op *cnet_peer_find_op(const cnet_peer_abil *a, const char *op_na
     }
     return NULL;
 }
+
+const cnet_peer_inst *cnet_peer_find_instance(const cnet_session *s, uint16_t inst_id)
+{
+    if (!s) {
+        return NULL;
+    }
+    for (uint8_t i = 0u; i < s->n_peer_inst; i++) {
+        if (s->peer_inst[i].id == inst_id) {
+            return &s->peer_inst[i];
+        }
+    }
+    return NULL;
+}
+
+bool cnet_peer_inst_has_ability(const cnet_peer_inst *inst, uint16_t aid)
+{
+    if (!inst) {
+        return false;
+    }
+    if (aid == 0u) {
+        return inst->id == 0u;
+    }
+    for (uint8_t i = 0u; i < inst->n_aids; i++) {
+        if (inst->aids[i] == aid) {
+            return true;
+        }
+    }
+    return false;
+}

@@ -350,6 +350,10 @@ static void test_two_cnetd_cli_and_libcnet_e2e(void)
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(strstr(out, "\"cnet.gpio\""));
 
+    TEST_ASSERT_TRUE(run_cli_cmd(sock_a, "instances esp-dev", out, sizeof(out), &rc));
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"gpio1\""));
+
     TEST_ASSERT_TRUE(run_cli_cmd(sock_a, "describe esp-dev cnet.gpio", out, sizeof(out), &rc));
     TEST_ASSERT_EQUAL_INT(0, rc);
     TEST_ASSERT_NOT_NULL(strstr(out, "\"write\""));

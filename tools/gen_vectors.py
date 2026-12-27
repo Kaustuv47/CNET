@@ -45,36 +45,58 @@ def header(type_, flags, qos, sid, seq, ln):
 def op(id_, name, args, ret):  return c_imap({1: c_uint(id_), 2: c_tstr(name), 3: c_tstr(args), 4: c_tstr(ret)})
 def ev(id_, name, fields):     return c_imap({1: c_uint(id_), 2: c_tstr(name), 3: c_tstr(fields)})
 
-def descriptor(aid, name, ver, inst, ops, evs=(), attrs=()):
-    d = {1: c_uint(aid), 2: c_tstr(name), 3: c_array([c_uint(ver[0]), c_uint(ver[1])])}
-    if inst:  d[4] = c_tstr(inst)
+def _enc_attrs(attrs):
+    pairs = sorted(attrs, key=lambda kv: kv[0].encode())
+    return c_map([(c_tstr(k), v) for k, v in pairs])
+
+def descriptor(aid, name, ver, desc, ops, evs=(), attrs=()):
+    ver_b = bytes(ver)
+    assert len(ver_b) == 4 and 1 <= len(desc.encode()) <= 128
+    d = {0: c_uint(1), 1: c_uint(aid), 2: c_tstr(name), 3: c_bstr(ver_b), 4: c_tstr(desc)}
     d[5] = c_array([op(*o) for o in ops])
     if evs:   d[6] = c_array([ev(*e) for e in evs])
-    if attrs:
-        pairs = sorted(attrs, key=lambda kv: kv[0].encode())
-        d[7] = c_map([(c_tstr(k), v) for k, v in pairs])
+    if attrs: d[7] = _enc_attrs(attrs)
     return c_imap(d)
 
-def abil_hash(descs):   # descs: list of encoded descriptors in ascending aid order
+def inst_descriptor(iid, name, aids, attrs=()):
+    d = {0: c_uint(2), 1: c_uint(iid), 3: c_array([c_uint(a) for a in sorted(aids)])}
+    if name:  d[2] = c_tstr(name)
+    if attrs: d[4] = _enc_attrs(attrs)
+    return c_imap(d)
+
+def abil_hash(descs):   # descs: list of encoded Kind-1 + Kind-2 descriptors in canonical order
     return hashlib.sha256(_hdr(4, len(descs)) + b"".join(descs)).digest()[:8]
 
 # Fixture abilities (also implemented by the C test plugin "testfix"). aids = alphabetical position among
 # the node's local abilities, starting at 1. Attrs values: c_uint / c_tstr / c_bool.
-BLUETOOTH = lambda aid: descriptor(aid, "cnet.bluetooth", (1, 0), "", [
+BLUETOOTH = lambda aid: descriptor(aid, "cnet.bluetooth", (1, 0, 0, 0), "BLE device scan", [
     (1, "scan", "duration_ms:u16", "addr:str,rssi:i8,name:str")])
-WIFI = lambda aid: descriptor(aid, "cnet.wifi", (1, 0), "", [
+WIFI = lambda aid: descriptor(aid, "cnet.wifi", (1, 0, 0, 0), "Wi-Fi scan and status", [
     (1, "scan", "", "ssid:str,rssi:i8,chan:u8"),
     (2, "status", "", "connected:bool,ssid:str,ip:str")])
-GPIO = lambda aid: descriptor(aid, "cnet.gpio", (1, 0), "1-2,4-5,18-19", [
+GPIO = lambda aid: descriptor(aid, "cnet.gpio", (1, 0, 0, 0), "GPIO pin I/O and edges", [
     (1, "write", "level:u8,hold_ms:u32?", ""),
     (2, "read", "", "level:u8")],
     evs=[(1, "edge", "level:u8,ts_us:u64")], attrs=[("voltage_mv", c_uint(3300))])
-FS = lambda aid: descriptor(aid, "cnet.fs", (1, 0), "0-1", [
+FS = lambda aid: descriptor(aid, "cnet.fs", (1, 0, 0, 0), "Filesystem directory and file read", [
     (1, "list", "path:str,start:u32", "count:u32"),
     (2, "read", "path:str,offset:u64,len:u32", "data:bytes")])
 
-ESP32_DESCS = [BLUETOOTH(1), GPIO(2), WIFI(3)]      # alphabetical: bluetooth, gpio, wifi
-MAC_DESCS   = [BLUETOOTH(1), FS(2), WIFI(3)]        # alphabetical: bluetooth, fs, wifi
+ESP32_DESCS = [
+    BLUETOOTH(1), GPIO(2), WIFI(3),
+    inst_descriptor(0, "node", [1, 3]),
+    inst_descriptor(1, "gpio1", [2]),
+    inst_descriptor(2, "gpio2", [2]),
+    inst_descriptor(4, "gpio4", [2]),
+    inst_descriptor(5, "gpio5", [2]),
+    inst_descriptor(18, "gpio18", [2]),
+    inst_descriptor(19, "gpio19", [2]),
+]
+MAC_DESCS = [
+    BLUETOOTH(1), FS(2), WIFI(3),
+    inst_descriptor(0, "node", [1, 2, 3]),
+    inst_descriptor(1, "root1", [2]),
+]
 
 def plan_chunks(descs, peer_max_frame):
     """Greedy: pack descriptors in order while the OFFER payload fits peer_max_frame - HDR - TAG."""
@@ -130,7 +152,7 @@ class Tx:
         return frame
 
 def hello_payload(node_id, name, profile, max_frame, features, h, auth_modes, nonce, reply=None):
-    d = {1: c_uint(1), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
+    d = {1: c_uint(4), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
          6: c_uint(features), 7: c_bstr(h), 8: c_uint(auth_modes), 9: c_bstr(nonce)}
     if reply is not None:
         d[10] = c_bool(reply[0]); d[11] = c_uint(reply[1])
@@ -162,11 +184,11 @@ def main():
     emit("gcm_tc2_ct_tag", ct, "AES-128-GCM: key=0*16 iv=0*12 pt=0*16 aad=empty -> ct||tag")
 
     sec("CBOR + FRAME: the 'turn on GPIO 1' example (plaintext view; seq follows the counter rule)")
-    call = c_array([c_uint(7), c_uint(2), c_uint(1), c_uint(1), c_uint(100), c_array([c_uint(1)])])
-    assert call.hex() == "860702010118648101"
+    call = c_array([c_uint(7), c_uint(2), c_uint(1), c_uint(1), c_imap({1: c_uint(1)}), c_uint(100)])
+    assert call.hex() == "8607020101a101011864"
     reply = c_array([c_uint(7), c_int(0), c_array([])])
     assert reply.hex() == "83070080"
-    emit("call_payload", call, "CALL [call_id=7, aid=2, inst=1, op=1(write), deadline=100ms, args=[1]]")
+    emit("call_payload", call, "CALL [call_id=7, aid=2, inst=1, op=1(write), args={1: 1}, op_timeout=100ms]")
     emit("reply_payload", reply, "REPLY [call_id=7, status=0, results=[]]")
     emit("call_frame_plain",  header(T["CALL"], 0, QOS_REL0, 3, 5, len(call)) + call, "CALL frame, sid=3, seq=5, no ENC")
     emit("reply_frame_plain", header(T["REPLY"], 0, QOS_REL0, 3, 5, len(reply)) + reply, "REPLY frame, sid=3, seq=5, no ENC")
@@ -175,7 +197,8 @@ def main():
          "EVENT [aid=2, inst=4, ev=1(edge), fields=[level=1, ts_us=123456], ts_us=1000000]")
 
     sec("DESCRIPTORS and HASHES (fixture abilities; see SDS section 8.2 for the C definitions)")
-    for nm, d in (("desc_bluetooth_aid1", BLUETOOTH(1)), ("desc_gpio_aid2", GPIO(2)), ("desc_wifi_aid3", WIFI(3)), ("desc_fs_aid2", FS(2))):
+    for nm, d in (("desc_bluetooth_aid1", BLUETOOTH(1)), ("desc_gpio_aid2", GPIO(2)), ("desc_wifi_aid3", WIFI(3)),
+                  ("desc_fs_aid2", FS(2)), ("desc_inst_gpio2", inst_descriptor(2, "gpio2", [2]))):
         emit(nm, d)
     h_esp = abil_hash(ESP32_DESCS); h_mac = abil_hash(MAC_DESCS)
     emit("hash_esp32_all", h_esp, "SHA-256(array(3) || bluetooth || gpio || wifi)[0:8]")

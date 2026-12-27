@@ -43,6 +43,11 @@ typedef struct cnet_call_in {
     bool     blocking;          /* executing on a worker; completion arrives as CNET_EV_CALL_DONE */
 } cnet_call_in;
 
+typedef struct cnet_sent_inst {
+    uint16_t id;
+    uint32_t abil_mask;
+} cnet_sent_inst;
+
 typedef struct cnet_session {
     /* identity of the slot */
     cnet_sstate  state;
@@ -80,14 +85,19 @@ typedef struct cnet_session {
     bool         rx_offer_done, tx_offer_acked, sent_ready, got_ready;
 
     /* what we export to this peer */
-    uint32_t     exported_mask;         /* bit i = local ability slot i is visible to the peer */
-    uint32_t     ro_mask;               /* bit i = that ability is read-only for this peer */
-    uint8_t      own_hash[CNET_HASH_LEN];     /* hash of the set exported to THIS peer (goes in OFFER) */
-    uint8_t      adv_hash[CNET_HASH_LEN];     /* advisory hash we put in HELLO / HELLO_R */
+    uint32_t       exported_mask;         /* bit i = local ability slot i is visible to the peer */
+    uint32_t       ro_mask;               /* bit i = that ability is read-only for this peer */
+    uint8_t        own_hash[CNET_HASH_LEN];     /* hash of the set exported to THIS peer (goes in OFFER) */
+    uint8_t        adv_hash[CNET_HASH_LEN];     /* advisory hash we put in HELLO / HELLO_R */
+    cnet_sent_inst sent_insts[CNET_MAX_LOCAL_INSTANCES];
+    uint8_t        n_sent_insts;
+    uint32_t       sent_abil_ver;
 
     /* what the peer exports to us */
     cnet_peer_abil peer_abil[CNET_MAX_PEER_ABILITIES];
     uint8_t        n_peer_abil;
+    cnet_peer_inst peer_inst[CNET_MAX_PEER_INSTANCES];
+    uint8_t        n_peer_inst;
 #if CNET_KEEP_PEER_DESC
     uint8_t     *peer_desc;             /* heap copy of the concatenated raw descriptors (FULL only) */
     size_t       peer_desc_len;
@@ -143,5 +153,7 @@ void          cnet_hs_maybe_ready(cnet_core *c, cnet_session *s);  /* sends READ
 /* ---- peer table helpers ---- */
 const cnet_peer_abil *cnet_peer_find_ability(const cnet_session *s, const char *name);
 const cnet_peer_op   *cnet_peer_find_op(const cnet_peer_abil *a, const char *op_name);
+const cnet_peer_inst *cnet_peer_find_instance(const cnet_session *s, uint16_t inst_id);
+bool                  cnet_peer_inst_has_ability(const cnet_peer_inst *inst, uint16_t aid);
 
 #endif /* CNET_SESSION_H */

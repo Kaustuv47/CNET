@@ -25,9 +25,18 @@ static cnet_status op_write(cnet_ctx *c, void *u, const cnet_call *call, cnet_ar
     return CNET_OK;
 }
 static const cnet_op ops[] = { { 1, "write", "level:u8,hold_ms:u32?", "", CNET_OPF_MUTATING, op_write } };
-static const cnet_ability ab = { "cnet.test", 1, 0, "1-2", ops, 1, 0, 0, 0, 0 };
+static const cnet_ability ab = { "cnet.test", { 1, 0, 0, 0 }, "Test GPIO capability", ops, 1, 0, 0, 0, 0 };
 static cnet_status p_init(cnet_ctx *c, const cnet_host *h, void **st)
-{ (void)st; return h->ability_register(c, &ab, 0, 0); }
+{
+    cnet_abil_h *ah = 0;
+    cnet_inst_h *ih = 0;
+    cnet_instance_def id = { 1, "p1", 0, 0 };
+    (void)st;
+    cnet_status rc = h->ability_register(c, &ab, 0, &ah);
+    if (rc == CNET_OK) rc = h->instance_register(c, &id, &ih);
+    if (rc == CNET_OK) rc = h->instance_bind(c, ih, ah);
+    return rc;
+}
 static const cnet_plugin pl = { CNET_ABI_VERSION, sizeof(cnet_plugin), "test", "1.0.0", p_init, 0, 0, 0 };
 CNET_PLUGIN(test, pl)
 

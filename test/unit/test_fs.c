@@ -155,7 +155,8 @@ static cnet_status call_str(cnet_core *a, cnet_core *b, sim_link_pair *pair, cne
     uint8_t args[2048];
     cbor_w w;
     cbor_w_init(&w, args, sizeof(args));
-    cbor_w_array(&w, 1u);
+    cbor_w_map(&w, 1u);
+    cbor_w_uint(&w, 1u);
     cbor_w_tstr(&w, s, slen);
     TEST_ASSERT_TRUE(cbor_w_ok(&w));
     memset(rec, 0, sizeof(*rec));
@@ -198,9 +199,12 @@ static void test_fs_ops_and_security_sanitation(void)
         uint8_t args[64];
         cbor_w w;
         cbor_w_init(&w, args, sizeof(args));
-        cbor_w_array(&w, 3u);
+        cbor_w_map(&w, 3u);
+        cbor_w_uint(&w, 1u);
         cbor_w_cstr(&w, "dangling_link");
+        cbor_w_uint(&w, 2u);
         cbor_w_uint(&w, 0u);
+        cbor_w_uint(&w, 3u);
         cbor_w_bstr(&w, (const uint8_t *)"x", 1u);
         memset(&rec, 0, sizeof(rec));
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, fs_aid, 0u, 4u, args, cbor_w_len(&w), 500u, on_fs_res, &rec));

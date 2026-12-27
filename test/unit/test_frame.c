@@ -12,7 +12,7 @@ static void test_golden_roundtrip(void)
     uint8_t call_vec[64];
     size_t call_len = 0;
     TEST_ASSERT_TRUE(golden_get("call_frame_plain", call_vec, sizeof(call_vec), &call_len));
-    TEST_ASSERT_EQUAL_size_t(19, call_len);
+    TEST_ASSERT_EQUAL_size_t(20, call_len);
 
     cnet_hdr h;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hdr_decode(call_vec, &h));
@@ -22,8 +22,8 @@ static void test_golden_roundtrip(void)
     TEST_ASSERT_EQUAL_UINT8(0x40, h.qos);
     TEST_ASSERT_EQUAL_UINT16(3, h.sid);
     TEST_ASSERT_EQUAL_UINT16(5, h.seq);
-    TEST_ASSERT_EQUAL_UINT16(9, h.len);
-    TEST_ASSERT_EQUAL_size_t(19, cnet_frame_wire_len(&h));
+    TEST_ASSERT_EQUAL_UINT16(10, h.len);
+    TEST_ASSERT_EQUAL_size_t(20, cnet_frame_wire_len(&h));
 
     uint8_t hdr_out[CNET_HDR_SIZE];
     TEST_ASSERT_TRUE(cnet_hdr_encode(&h, hdr_out));

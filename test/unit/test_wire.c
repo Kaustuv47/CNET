@@ -24,7 +24,7 @@ static void test_transcript_payloads_reencode(void)
     cnet_msg_hello hi;
     cbor_r_init(&r, p, plen);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_hello(&r, &hi, false));
-    TEST_ASSERT_EQUAL_UINT8(1, hi.proto_ver);
+    TEST_ASSERT_EQUAL_UINT8(4, hi.proto_ver);
     TEST_ASSERT_EQUAL_STRING("mac-dev", hi.name);
     TEST_ASSERT_EQUAL_UINT8(CNET_PROFILE_ID_FULL, hi.profile);
     TEST_ASSERT_EQUAL_UINT16(16384, hi.max_frame);
@@ -104,12 +104,35 @@ static void test_call_reply_event_ping_vectors(void)
     TEST_ASSERT_EQUAL_UINT16(2, mc.aid);
     TEST_ASSERT_EQUAL_UINT16(1, mc.instance);
     TEST_ASSERT_EQUAL_UINT8(1, mc.op_id);
-    TEST_ASSERT_EQUAL_UINT32(100, mc.deadline_ms);
-    TEST_ASSERT_EQUAL_size_t(2, mc.args_len);
+    TEST_ASSERT_EQUAL_UINT32(100, mc.op_timeout_ms);
+    TEST_ASSERT_EQUAL_size_t(3, mc.args_len);
     cbor_w_init(&w, reenc, sizeof(reenc));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_call(&w, &mc));
     TEST_ASSERT_EQUAL_size_t(len, cbor_w_len(&w));
     TEST_ASSERT_EQUAL_UINT8_ARRAY(vec, reenc, len);
+
+    /* 5-element CALL with omitted default op_timeout_ms and {} args map */
+    {
+        uint8_t c5[32], c5_dec[32];
+        const uint8_t empty_map[1] = {0xA0u};
+        cnet_msg_call m5 = {9u, 2u, 4u, 2u, empty_map, sizeof(empty_map), 0u};
+        cbor_w_init(&w, c5, sizeof(c5));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_call(&w, &m5));
+        TEST_ASSERT_EQUAL_size_t(6u, cbor_w_len(&w)); /* [9, 2, 4, 2, {}] = 85 09 02 04 02 a0 */
+        cbor_r_init(&r, c5, cbor_w_len(&w));
+        cnet_msg_call m5_out;
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_call(&r, &m5_out));
+        TEST_ASSERT_EQUAL_UINT32(9u, m5_out.call_id);
+        TEST_ASSERT_EQUAL_UINT16(2u, m5_out.aid);
+        TEST_ASSERT_EQUAL_UINT16(4u, m5_out.instance);
+        TEST_ASSERT_EQUAL_UINT8(2u, m5_out.op_id);
+        TEST_ASSERT_EQUAL_UINT32(0u, m5_out.op_timeout_ms);
+        TEST_ASSERT_EQUAL_size_t(1u, m5_out.args_len);
+        TEST_ASSERT_EQUAL_UINT8(0xA0u, m5_out.args[0]);
+        cbor_w_init(&w, c5_dec, sizeof(c5_dec));
+        TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_call(&w, &m5_out));
+        TEST_ASSERT_EQUAL_size_t(6u, cbor_w_len(&w));
+    }
 
     /* reply_payload */
     TEST_ASSERT_TRUE(golden_get("reply_payload", vec, sizeof(vec), &len));
@@ -205,7 +228,7 @@ static void test_wire_validation_and_unknown_keys(void)
 
     /* HELLO with oversize name (>24) or invalid char -> E_PROTO */
     cnet_msg_hello bad_h = {0};
-    bad_h.proto_ver = 1;
+    bad_h.proto_ver = 4;
     bad_h.profile = 1;
     bad_h.max_frame = 512;
     bad_h.features = 7;
@@ -249,11 +272,14 @@ static void test_offer_and_update_out_of_order(void)
     TEST_ASSERT_TRUE(cbor_r_map(&r, &mp));
     TEST_ASSERT_EQUAL_size_t(0, mp);
 
-    /* UPDATE round-trip */
+    /* UPDATE round-trip (with removed aids and removed instances) */
     cnet_msg_update mu = {0};
     memcpy(mu.hash, hash, 8);
     mu.removed[0] = 2;
     mu.n_removed = 1;
+    mu.removed_insts[0] = 4;
+    mu.removed_insts[1] = 5;
+    mu.n_removed_insts = 2;
     mu.n_desc = 1;
     cbor_w_init(&w, buf, sizeof(buf));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_update_begin(&w, &mu));
@@ -266,6 +292,9 @@ static void test_offer_and_update_out_of_order(void)
     TEST_ASSERT_EQUAL_UINT8_ARRAY(hash, mu_dec.hash, 8);
     TEST_ASSERT_EQUAL_UINT8(1, mu_dec.n_removed);
     TEST_ASSERT_EQUAL_UINT16(2, mu_dec.removed[0]);
+    TEST_ASSERT_EQUAL_UINT8(2, mu_dec.n_removed_insts);
+    TEST_ASSERT_EQUAL_UINT16(4, mu_dec.removed_insts[0]);
+    TEST_ASSERT_EQUAL_UINT16(5, mu_dec.removed_insts[1]);
     TEST_ASSERT_EQUAL_size_t(1, mu_dec.n_desc);
     TEST_ASSERT_TRUE(cbor_r_skip(&r));
     TEST_ASSERT_TRUE(cbor_r_at_end(&r));

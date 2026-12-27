@@ -24,7 +24,7 @@ cnet_status cnet_client_request(cnet_client *c, const char *command,
 
 /* Convenience: call ability/op on a peer with "name=value" arguments; results = one encoded CBOR array. */
 cnet_status cnet_client_call(cnet_client *c, const char *peer, const char *ability, uint16_t instance,
-                             const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                             const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                              uint8_t *results, size_t results_cap, size_t *results_len);
 
 /* Pretty-prints one CBOR item as diagnostic text (used by the CLI). Returns bytes written (excl. NUL). */

@@ -84,7 +84,7 @@ static cnet_status bad_op(cnet_ctx *c, void *u, const cnet_call *call, cnet_args
     return CNET_OK;
 }
 static const cnet_op s_quarantine_ops[] = {{1, "op", "", "", 0, bad_op}};
-static const cnet_ability s_quarantine_abil = {"cnet.quarantined", 1, 0, "", s_quarantine_ops, 1, NULL, 0, NULL, 0};
+static const cnet_ability s_quarantine_abil = {"cnet.quarantined", {1, 0, 0, 0}, "Quarantined test capability", s_quarantine_ops, 1, NULL, 0, NULL, 0};
 
 static cnet_status fail_init(cnet_ctx *ctx, const cnet_host *h, void **st)
 {

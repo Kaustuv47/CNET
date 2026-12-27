@@ -263,6 +263,8 @@ if(CNET_PROFILE STREQUAL "FULL")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/terminal/CMakeLists.txt")
         add_subdirectory(terminal)
     endif()
+
+    install(TARGETS cnetd cnet RUNTIME DESTINATION bin)
 endif()
 
 add_library(cnet_plugin_gpio_static STATIC devices/macos/plugins/gpio/gpio_plugin.c)

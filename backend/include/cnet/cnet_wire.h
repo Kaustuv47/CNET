@@ -56,25 +56,27 @@ cnet_status cnet_wire_dec_offer(cbor_r *r, cnet_msg_offer *m);
 cnet_status cnet_wire_enc_offer_ack(cbor_w *w, const uint8_t hash[CNET_HASH_LEN], cnet_status status);
 cnet_status cnet_wire_dec_offer_ack(cbor_r *r, uint8_t hash[CNET_HASH_LEN], cnet_status *status);
 
-/* ---- UPDATE (0x08): {1: new_hash, 2: [removed aids], 3: [added/changed descriptors]} ---- */
+/* ---- UPDATE (0x08): {1: new_hash, 2: [removed_aids], 3?: [removed_insts], 4: [added/changed descriptors]} ---- */
 typedef struct cnet_msg_update {
     uint8_t  hash[CNET_HASH_LEN];
     uint16_t removed[CNET_MAX_PEER_ABILITIES];
     uint8_t  n_removed;
+    uint16_t removed_insts[CNET_MAX_PEER_INSTANCES];
+    uint8_t  n_removed_insts;
     size_t   n_desc;
 } cnet_msg_update;
 cnet_status cnet_wire_enc_update_begin(cbor_w *w, const cnet_msg_update *m);   /* caller appends n_desc descriptors */
 cnet_status cnet_wire_dec_update(cbor_r *r, cnet_msg_update *m);               /* reader left at first descriptor */
 
-/* ---- CALL (0x10): array[call_id, aid, instance, op_id, deadline_ms, args_array] ---- */
+/* ---- CALL (0x10): array[call_id, aid, instance, op_id, args_map, op_timeout_ms?] ---- */
 typedef struct cnet_msg_call {
     uint32_t       call_id;
     uint16_t       aid;
     uint16_t       instance;
     uint8_t        op_id;
-    uint32_t       deadline_ms;
-    const uint8_t *args;      /* one complete encoded CBOR array item (including its header) */
+    const uint8_t *args;          /* one complete encoded CBOR map item {arg_id: val, ...} (including header) */
     size_t         args_len;
+    uint32_t       op_timeout_ms; /* 0 = CNET_DEFAULT_OP_TIMEOUT_MS (omitted on wire when 0 or default) */
 } cnet_msg_call;
 cnet_status cnet_wire_enc_call(cbor_w *w, const cnet_msg_call *m);
 cnet_status cnet_wire_dec_call(cbor_r *r, cnet_msg_call *m);       /* args points into the input buffer */

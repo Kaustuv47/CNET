@@ -13,9 +13,9 @@
 #endif
 
 /* ---------- protocol constants (do not change without a version bump) ---------- */
-#define CNET_PROTO_VERSION     1
+#define CNET_PROTO_VERSION     4
 #define CNET_WIRE_VERSION      1
-#define CNET_ABI_VERSION       1
+#define CNET_ABI_VERSION       4
 
 #define CNET_NODE_ID_LEN       8
 #define CNET_NONCE_LEN         16
@@ -29,6 +29,9 @@
 
 #define CNET_NAME_MAX          24      /* node name, without NUL */
 #define CNET_ABIL_NAME_MAX     31      /* ability name, without NUL */
+#define CNET_ABIL_VER_LEN      4       /* ability version byte length */
+#define CNET_ABIL_DESC_MAX     128     /* ability description, without NUL */
+#define CNET_INST_NAME_MAX     31      /* instance label, without NUL */
 #define CNET_OP_NAME_MAX       15      /* operation name, without NUL */
 #define CNET_PSK_MAX           32
 #define CNET_MAX_INST_RANGES   8
@@ -55,11 +58,11 @@
 #ifndef CNET_MISSED_PONGS_MAX
 #define CNET_MISSED_PONGS_MAX     3u
 #endif
-#ifndef CNET_DEFAULT_DEADLINE_MS
-#define CNET_DEFAULT_DEADLINE_MS  1000u   /* used when a CALL carries deadline_ms == 0 */
+#ifndef CNET_DEFAULT_OP_TIMEOUT_MS
+#define CNET_DEFAULT_OP_TIMEOUT_MS 1000u  /* used when a CALL carries op_timeout_ms == 0 */
 #endif
-#ifndef CNET_MAX_DEADLINE_MS
-#define CNET_MAX_DEADLINE_MS      60000u
+#ifndef CNET_MAX_OP_TIMEOUT_MS
+#define CNET_MAX_OP_TIMEOUT_MS     60000u
 #endif
 #ifndef CNET_TICK_MS
 #define CNET_TICK_MS              50u     /* session housekeeping period */
@@ -80,8 +83,14 @@
 #  ifndef CNET_MAX_LOCAL_ABILITIES
 #    define CNET_MAX_LOCAL_ABILITIES   8
 #  endif
+#  ifndef CNET_MAX_LOCAL_INSTANCES
+#    define CNET_MAX_LOCAL_INSTANCES   16
+#  endif
 #  ifndef CNET_MAX_PEER_ABILITIES
 #    define CNET_MAX_PEER_ABILITIES    8       /* per session */
+#  endif
+#  ifndef CNET_MAX_PEER_INSTANCES
+#    define CNET_MAX_PEER_INSTANCES    16      /* per session */
 #  endif
 #  ifndef CNET_MAX_PEER_OPS
 #    define CNET_MAX_PEER_OPS          8       /* per peer ability */
@@ -121,8 +130,14 @@
 #  ifndef CNET_MAX_LOCAL_ABILITIES
 #    define CNET_MAX_LOCAL_ABILITIES   32      /* hard ceiling: export masks are uint32_t */
 #  endif
+#  ifndef CNET_MAX_LOCAL_INSTANCES
+#    define CNET_MAX_LOCAL_INSTANCES   64
+#  endif
 #  ifndef CNET_MAX_PEER_ABILITIES
 #    define CNET_MAX_PEER_ABILITIES    32
+#  endif
+#  ifndef CNET_MAX_PEER_INSTANCES
+#    define CNET_MAX_PEER_INSTANCES    64
 #  endif
 #  ifndef CNET_MAX_PEER_OPS
 #    define CNET_MAX_PEER_OPS          32
@@ -155,6 +170,7 @@
 #define CNET_BLK_SIZE      CNET_MAX_PAYLOAD
 
 _Static_assert(CNET_MAX_LOCAL_ABILITIES <= 32, "export masks are uint32_t");
+_Static_assert(CNET_MAX_PLUGINS <= 32, "instance owner masks are uint32_t");
 _Static_assert(CNET_MAX_PAYLOAD > 128 && CNET_MAX_PAYLOAD <= 65535, "payload length is a u16");
 
 #endif /* CNET_CONFIG_H */

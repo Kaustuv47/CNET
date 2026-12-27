@@ -25,6 +25,38 @@ static cnet_status host_ability_unregister(cnet_ctx *ctx, cnet_abil_h *h)
     return cnet_abil_unregister(&ctx->core->abil, h);
 }
 
+static cnet_status host_instance_register(cnet_ctx *ctx, const cnet_instance_def *def, cnet_inst_h **out)
+{
+    if (!ctx || !ctx->core || !def) {
+        return CNET_E_INVAL;
+    }
+    return cnet_inst_register(&ctx->core->abil, ctx->plugin_idx, def, out);
+}
+
+static cnet_status host_instance_unregister(cnet_ctx *ctx, cnet_inst_h *inst)
+{
+    if (!ctx || !ctx->core || !inst) {
+        return CNET_E_INVAL;
+    }
+    return cnet_inst_unregister(&ctx->core->abil, ctx->plugin_idx, inst);
+}
+
+static cnet_status host_instance_bind(cnet_ctx *ctx, cnet_inst_h *inst, cnet_abil_h *abil)
+{
+    if (!ctx || !ctx->core || !inst || !abil) {
+        return CNET_E_INVAL;
+    }
+    return cnet_inst_bind(&ctx->core->abil, ctx->plugin_idx, inst, abil);
+}
+
+static cnet_status host_instance_unbind(cnet_ctx *ctx, cnet_inst_h *inst, cnet_abil_h *abil)
+{
+    if (!ctx || !ctx->core || !inst || !abil) {
+        return CNET_E_INVAL;
+    }
+    return cnet_inst_unbind(&ctx->core->abil, ctx->plugin_idx, inst, abil);
+}
+
 static cnet_status host_link_register(cnet_ctx *ctx, const cnet_link_ops *ops,
                                       void *user, cnet_link **out)
 {
@@ -231,6 +263,10 @@ void cnet_host_fill(cnet_core *c)
     c->host.abi = CNET_ABI_VERSION;
     c->host.ability_register = host_ability_register;
     c->host.ability_unregister = host_ability_unregister;
+    c->host.instance_register = host_instance_register;
+    c->host.instance_unregister = host_instance_unregister;
+    c->host.instance_bind = host_instance_bind;
+    c->host.instance_unbind = host_instance_unbind;
     c->host.link_register = host_link_register;
     c->host.timer_start = host_timer_start;
     c->host.timer_cancel = host_timer_cancel;

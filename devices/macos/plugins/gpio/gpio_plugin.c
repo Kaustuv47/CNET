@@ -379,9 +379,11 @@ static cnet_status gpio_init(cnet_ctx *ctx, const cnet_host *host, void **state)
     }
 
     st->abil_def.name = "cnet.gpio";
-    st->abil_def.ver_major = 1u;
-    st->abil_def.ver_minor = 0u;
-    st->abil_def.instances = st->allowed_spec;
+    st->abil_def.version[0] = 1u;
+    st->abil_def.version[1] = 0u;
+    st->abil_def.version[2] = 0u;
+    st->abil_def.version[3] = 0u;
+    st->abil_def.description = "Digital GPIO pin control, mode selection, and edge watch";
     st->abil_def.ops = s_gpio_ops;
     st->abil_def.n_ops = (uint8_t)(sizeof(s_gpio_ops) / sizeof(s_gpio_ops[0]));
     st->abil_def.events = s_gpio_evs;
@@ -390,6 +392,19 @@ static cnet_status gpio_init(cnet_ctx *ctx, const cnet_host *host, void **state)
     st->abil_def.n_attrs = 0u;
 
     cnet_status rc = host->ability_register(ctx, &st->abil_def, st, &st->abil_h);
+    for (size_t i = 0u; i < GPIO_MAX_PINS && rc == CNET_OK; i++) {
+        if (!st->allowed[i]) {
+            continue;
+        }
+        char iname[16];
+        snprintf(iname, sizeof(iname), "gpio%u", (unsigned)i);
+        cnet_instance_def idef = {(uint16_t)i, iname, NULL, 0u};
+        cnet_inst_h *ih = NULL;
+        rc = host->instance_register(ctx, &idef, &ih);
+        if (rc == CNET_OK) {
+            rc = host->instance_bind(ctx, ih, st->abil_h);
+        }
+    }
     if (rc != CNET_OK) {
 #ifdef CNET_PROFILE_FULL
         free(st);

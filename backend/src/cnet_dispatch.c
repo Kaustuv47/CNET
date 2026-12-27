@@ -7,110 +7,154 @@
 /* ---------------- argument cursor ---------------- */
 
 typedef struct arg_cursor {
-    cbor_r r;
-    size_t rem;
+    const uint8_t *buf;
+    size_t         len;
+    size_t         rem;
+    uint16_t       next_id;
 } arg_cursor;
 
 static void arg_cursor_init(arg_cursor *cur, const uint8_t *args_cbor, size_t args_len)
 {
     memset(cur, 0, sizeof(*cur));
-    cbor_r_init(&cur->r, args_cbor, args_len);
-    size_t arr_n = 0u;
-    if (cbor_r_array(&cur->r, &arr_n)) {
-        cur->rem = arr_n;
+    cur->buf = args_cbor;
+    cur->len = args_len;
+    cur->next_id = 1u;
+    cbor_r r;
+    cbor_r_init(&r, args_cbor, args_len);
+    size_t map_n = 0u;
+    if (cbor_r_map(&r, &map_n)) {
+        cur->rem = map_n;
     } else {
         cur->rem = 0u;
     }
 }
 
+static bool arg_find_key(const arg_cursor *cur, uint16_t key_id, cbor_r *val_r_out)
+{
+    if (!cur || !cur->buf || cur->len == 0u || key_id == 0u) {
+        return false;
+    }
+    cbor_r r;
+    cbor_r_init(&r, cur->buf, cur->len);
+    size_t np = 0u;
+    if (!cbor_r_map(&r, &np)) {
+        return false;
+    }
+    for (size_t i = 0u; i < np; i++) {
+        uint64_t k = 0u;
+        if (!cbor_r_uint(&r, &k)) {
+            return false;
+        }
+        if (k == (uint64_t)key_id) {
+            if (val_r_out) {
+                *val_r_out = r;
+            }
+            return true;
+        }
+        if (!cbor_r_skip(&r)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 static cnet_status arg_get_uint(void *impl, uint64_t *v)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !v || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !v || !arg_find_key(cur, cur->next_id, &r) || !cbor_r_uint(&r, v)) {
         return CNET_E_ARGS;
     }
-    if (!cbor_r_uint(&cur->r, v)) {
-        return CNET_E_ARGS;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
     }
-    cur->rem--;
     return CNET_OK;
 }
 
 static cnet_status arg_get_int(void *impl, int64_t *v)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !v || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !v || !arg_find_key(cur, cur->next_id, &r) || !cbor_r_int(&r, v)) {
         return CNET_E_ARGS;
     }
-    if (!cbor_r_int(&cur->r, v)) {
-        return CNET_E_ARGS;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
     }
-    cur->rem--;
     return CNET_OK;
 }
 
 static cnet_status arg_get_bool(void *impl, bool *v)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !v || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !v || !arg_find_key(cur, cur->next_id, &r) || !cbor_r_bool(&r, v)) {
         return CNET_E_ARGS;
     }
-    if (!cbor_r_bool(&cur->r, v)) {
-        return CNET_E_ARGS;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
     }
-    cur->rem--;
     return CNET_OK;
 }
 
 static cnet_status arg_get_f64(void *impl, double *v)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !v || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !v || !arg_find_key(cur, cur->next_id, &r)) {
         return CNET_E_ARGS;
     }
-    cbor_type t = cbor_r_peek(&cur->r);
+    cbor_type t = cbor_r_peek(&r);
     if (t == CBOR_T_UINT) {
         uint64_t u = 0u;
-        if (!cbor_r_uint(&cur->r, &u)) {
+        if (!cbor_r_uint(&r, &u)) {
             return CNET_E_ARGS;
         }
         *v = (double)u;
     } else if (t == CBOR_T_NINT) {
         int64_t iv = 0;
-        if (!cbor_r_int(&cur->r, &iv)) {
+        if (!cbor_r_int(&r, &iv)) {
             return CNET_E_ARGS;
         }
         *v = (double)iv;
-    } else if (!cbor_r_f64(&cur->r, v)) {
+    } else if (!cbor_r_f64(&r, v)) {
         return CNET_E_ARGS;
     }
-    cur->rem--;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
+    }
     return CNET_OK;
 }
 
 static cnet_status arg_get_str(void *impl, const char **s, size_t *n)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !s || !n || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !s || !n || !arg_find_key(cur, cur->next_id, &r) || !cbor_r_tstr(&r, s, n)) {
         return CNET_E_ARGS;
     }
-    if (!cbor_r_tstr(&cur->r, s, n)) {
-        return CNET_E_ARGS;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
     }
-    cur->rem--;
     return CNET_OK;
 }
 
 static cnet_status arg_get_bytes(void *impl, const uint8_t **p, size_t *n)
 {
     arg_cursor *cur = (arg_cursor *)impl;
-    if (!cur || !p || !n || cur->rem == 0u) {
+    cbor_r r;
+    if (!cur || !p || !n || !arg_find_key(cur, cur->next_id, &r) || !cbor_r_bstr(&r, p, n)) {
         return CNET_E_ARGS;
     }
-    if (!cbor_r_bstr(&cur->r, p, n)) {
-        return CNET_E_ARGS;
+    cur->next_id++;
+    if (cur->rem > 0u) {
+        cur->rem--;
     }
-    cur->rem--;
     return CNET_OK;
 }
 
@@ -120,6 +164,27 @@ static size_t arg_remaining(void *impl)
     return cur ? cur->rem : 0u;
 }
 
+static bool arg_try_next(void *impl)
+{
+    arg_cursor *cur = (arg_cursor *)impl;
+    if (!cur) {
+        return false;
+    }
+    if (arg_find_key(cur, cur->next_id, NULL)) {
+        return true;
+    }
+    cur->next_id++;
+    return false;
+}
+
+static void arg_seek(void *impl, uint16_t arg_id)
+{
+    arg_cursor *cur = (arg_cursor *)impl;
+    if (cur && arg_id > 0u) {
+        cur->next_id = arg_id;
+    }
+}
+
 static const cnet_arg_ops s_arg_ops = {
     arg_get_uint,
     arg_get_int,
@@ -127,7 +192,9 @@ static const cnet_arg_ops s_arg_ops = {
     arg_get_f64,
     arg_get_str,
     arg_get_bytes,
-    arg_remaining
+    arg_remaining,
+    arg_try_next,
+    arg_seek
 };
 
 /* ---------------- reply builder ---------------- */
@@ -338,7 +405,7 @@ typedef struct blk_job_hdr {
     uint16_t       instance;
     uint8_t        op_id;
     uint32_t       call_id;
-    uint32_t       deadline_ms;
+    uint32_t       op_timeout_ms;
     uint16_t       peer_payload_cap;
     uint16_t       args_len;
     char           peer_name[CNET_NAME_MAX + 1];
@@ -379,7 +446,7 @@ static void worker_job_fn(void *arg)
         call_info.instance = hdr.instance;
         call_info.op_id = hdr.op_id;
         call_info.call_id = hdr.call_id;
-        call_info.deadline_ms = hdr.deadline_ms;
+        call_info.op_timeout_ms = hdr.op_timeout_ms;
         call_info.peer_name = hdr.peer_name;
 
         st = hdr.op->fn(hdr.ctx, hdr.op_user, &call_info, &args, &reply);
@@ -430,19 +497,23 @@ void cnet_dispatch_call(cnet_core *c, cnet_session *s, const cnet_msg_call *m)
         return;
     }
 
-    /* Step 2: compute deadline */
-    uint32_t dms = m->deadline_ms;
+    /* Step 2: compute operation timeout deadline */
+    uint32_t dms = m->op_timeout_ms;
     if (dms == 0u) {
-        dms = CNET_DEFAULT_DEADLINE_MS;
-    } else if (dms > CNET_MAX_DEADLINE_MS) {
-        dms = CNET_MAX_DEADLINE_MS;
+        dms = CNET_DEFAULT_OP_TIMEOUT_MS;
+    } else if (dms > CNET_MAX_OP_TIMEOUT_MS) {
+        dms = CNET_MAX_OP_TIMEOUT_MS;
     }
     uint32_t now = cnet_pal_now_ms();
     uint32_t deadline_abs = now + dms;
     size_t pcap = peer_payload_limit(s);
 
-    /* Step 3: aid == 0 is implicit core ability */
+    /* Step 3: aid == 0 is implicit core ability on instance 0 */
     if (m->aid == 0u) {
+        if (m->instance != 0u) {
+            send_reply_frame(c, s, m->call_id, CNET_E_NOENT, NULL, 0u);
+            return;
+        }
         uint8_t core_res[CNET_MAX_PAYLOAD];
         size_t res_cap = (pcap > 7u) ? (pcap - 7u) : pcap;
         cbor_w rw;
@@ -468,8 +539,8 @@ void cnet_dispatch_call(cnet_core *c, cnet_session *s, const cnet_msg_call *m)
         return;
     }
 
-    /* Step 5: check instance */
-    if (!cnet_inst_contains(&a->insts, m->instance)) {
+    /* Step 5: verify instance has this ability bound */
+    if (!cnet_inst_has_ability(&c->abil, m->instance, a->index)) {
         send_reply_frame(c, s, m->call_id, CNET_E_NOENT, NULL, 0u);
         return;
     }
@@ -540,7 +611,7 @@ void cnet_dispatch_call(cnet_core *c, cnet_session *s, const cnet_msg_call *m)
         hdr.instance = m->instance;
         hdr.op_id = m->op_id;
         hdr.call_id = m->call_id;
-        hdr.deadline_ms = dms;
+        hdr.op_timeout_ms = dms;
         hdr.peer_payload_cap = (uint16_t)pcap;
         hdr.args_len = (uint16_t)m->args_len;
         memcpy(hdr.peer_name, s->peer_name, sizeof(hdr.peer_name));
@@ -577,7 +648,7 @@ void cnet_dispatch_call(cnet_core *c, cnet_session *s, const cnet_msg_call *m)
     call_info.instance = m->instance;
     call_info.op_id = m->op_id;
     call_info.call_id = m->call_id;
-    call_info.deadline_ms = dms;
+    call_info.op_timeout_ms = dms;
     call_info.peer_name = s->peer_name;
 
     cnet_status st = op->fn(ctx, a->user, &call_info, &args, &reply);
@@ -721,7 +792,7 @@ static bool session_has_peer_aid(const cnet_session *s, uint16_t aid)
 }
 
 cnet_status cnet_core_call(cnet_core *c, cnet_session *s, uint16_t aid, uint16_t inst, uint8_t op_id,
-                           const uint8_t *args_cbor, size_t args_len, uint32_t deadline_ms,
+                           const uint8_t *args_cbor, size_t args_len, uint32_t op_timeout_ms,
                            cnet_call_cb cb, void *user)
 {
     if (!c || !s || (!args_cbor && args_len > 0u)) {
@@ -750,26 +821,26 @@ cnet_status cnet_core_call(cnet_core *c, cnet_session *s, uint16_t aid, uint16_t
     }
     uint32_t call_id = s->next_call_id++;
 
-    uint32_t dms = deadline_ms;
+    uint32_t dms = op_timeout_ms;
     if (dms == 0u) {
-        dms = CNET_DEFAULT_DEADLINE_MS;
-    } else if (dms > CNET_MAX_DEADLINE_MS) {
-        dms = CNET_MAX_DEADLINE_MS;
+        dms = CNET_DEFAULT_OP_TIMEOUT_MS;
+    } else if (dms > CNET_MAX_OP_TIMEOUT_MS) {
+        dms = CNET_MAX_OP_TIMEOUT_MS;
     }
 
-    static const uint8_t empty_arr[1] = {0x80u};
+    static const uint8_t empty_map[1] = {0xA0u};
     cnet_msg_call mc;
     mc.call_id = call_id;
     mc.aid = aid;
     mc.instance = inst;
     mc.op_id = op_id;
-    mc.deadline_ms = dms;
+    mc.op_timeout_ms = dms;
     if (args_cbor && args_len > 0u) {
         mc.args = args_cbor;
         mc.args_len = args_len;
     } else {
-        mc.args = empty_arr;
-        mc.args_len = sizeof(empty_arr);
+        mc.args = empty_map;
+        mc.args_len = sizeof(empty_map);
     }
 
     uint8_t payload[CNET_MAX_PAYLOAD];
@@ -846,6 +917,7 @@ static cnet_status lookup_op_in_desc(const uint8_t *desc, size_t desc_len,
         if (!cbor_r_map(&r, &n_pairs)) {
             return CNET_E_PROTO;
         }
+        uint16_t kind = 0u;
         uint16_t aid = 0u;
         bool has_aid = false;
         const char *aname = NULL;
@@ -858,7 +930,13 @@ static cnet_status lookup_op_in_desc(const uint8_t *desc, size_t desc_len,
             if (!cbor_r_uint(&r, &key)) {
                 return CNET_E_PROTO;
             }
-            if (key == 1u) {
+            if (key == 0u) {
+                uint64_t kv = 0u;
+                if (!cbor_r_uint(&r, &kv) || kv > 0xFFFFu) {
+                    return CNET_E_PROTO;
+                }
+                kind = (uint16_t)kv;
+            } else if (key == 1u) {
                 uint64_t v = 0u;
                 if (!cbor_r_uint(&r, &v) || v > 0xFFFFu) {
                     return CNET_E_PROTO;
@@ -878,7 +956,8 @@ static cnet_status lookup_op_in_desc(const uint8_t *desc, size_t desc_len,
             }
         }
 
-        if (has_aid && aname && aname_len == target_alen && memcmp(aname, abil_name, target_alen) == 0) {
+        if (kind == CNET_DESC_ABILITY && has_aid && aname &&
+            aname_len == target_alen && memcmp(aname, abil_name, target_alen) == 0) {
             if (!ops_raw) {
                 return CNET_E_NOENT;
             }
@@ -948,7 +1027,7 @@ static cnet_status lookup_op_in_desc(const uint8_t *desc, size_t desc_len,
 #endif
 
 cnet_status cnet_core_call_by_name(cnet_core *c, const char *peer, const char *ability, uint16_t inst,
-                                   const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                                   const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                                    cnet_call_cb cb, void *user)
 {
 #if !CNET_KEEP_PEER_DESC
@@ -959,7 +1038,7 @@ cnet_status cnet_core_call_by_name(cnet_core *c, const char *peer, const char *a
     (void)op;
     (void)kv;
     (void)n_kv;
-    (void)deadline_ms;
+    (void)op_timeout_ms;
     (void)cb;
     (void)user;
     return CNET_E_UNSUPPORTED;
@@ -979,10 +1058,19 @@ cnet_status cnet_core_call_by_name(cnet_core *c, const char *peer, const char *a
 
     if (strcmp(ability, "cnet.core") == 0) {
         aid = 0u;
+        if (inst != 0u) {
+            return CNET_E_NOENT;
+        }
         st = find_core_op_sig(op, &op_id, sig, sizeof(sig));
     } else if (s->peer_desc && s->peer_desc_len > 0u) {
         st = lookup_op_in_desc(s->peer_desc, s->peer_desc_len, ability, op,
                                &aid, &op_id, sig, sizeof(sig));
+        if (st == CNET_OK) {
+            const cnet_peer_inst *pi = cnet_peer_find_instance(s, inst);
+            if (!pi || !cnet_peer_inst_has_ability(pi, aid)) {
+                st = CNET_E_NOENT;
+            }
+        }
     } else {
         st = CNET_E_NOENT;
     }
@@ -998,6 +1086,6 @@ cnet_status cnet_core_call_by_name(cnet_core *c, const char *peer, const char *a
         return st;
     }
 
-    return cnet_core_call(c, s, aid, inst, op_id, args_buf, args_len, deadline_ms, cb, user);
+    return cnet_core_call(c, s, aid, inst, op_id, args_buf, args_len, op_timeout_ms, cb, user);
 #endif
 }

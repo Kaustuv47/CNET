@@ -48,10 +48,10 @@ static const char *cfg_esp_fn(void *u, const char *k)
 }
 
 typedef struct tap_log {
-    uint8_t a_frames[16][512];
+    uint8_t a_frames[16][1024];
     size_t  a_lens[16];
     size_t  n_a;
-    uint8_t b_frames[16][512];
+    uint8_t b_frames[16][1024];
     size_t  b_lens[16];
     size_t  n_b;
     uint8_t last_offer_full;
@@ -61,10 +61,10 @@ typedef struct tap_log {
 static void tap_cb(void *u, bool from_a, const uint8_t *frame, size_t n)
 {
     tap_log *tl = (tap_log *)u;
-    if (from_a && tl->n_a < 16u && n <= 512u) {
+    if (from_a && tl->n_a < 16u && n <= 1024u) {
         memcpy(tl->a_frames[tl->n_a], frame, n);
         tl->a_lens[tl->n_a++] = n;
-    } else if (!from_a && tl->n_b < 16u && n <= 512u) {
+    } else if (!from_a && tl->n_b < 16u && n <= 1024u) {
         memcpy(tl->b_frames[tl->n_b], frame, n);
         tl->b_lens[tl->n_b++] = n;
     }
@@ -164,7 +164,7 @@ static void test_psk_transcript_byte_exact(void)
         "frame_R_0_HELLO_R", "frame_R_1_AUTH_OK", "frame_R_2_OFFER", "frame_R_3_OFFER_ACK", "frame_R_4_READY"
     };
     for (size_t k = 0; k < 5; k++) {
-        uint8_t exp[512];
+        uint8_t exp[1024];
         size_t elen = 0;
         TEST_ASSERT_TRUE(golden_get(i_names[k], exp, sizeof(exp), &elen));
         TEST_ASSERT_EQUAL_size_t(elen, tap.a_lens[k]);
@@ -361,7 +361,7 @@ static void test_chunking_max200_oversize_and_cache(void)
     uint8_t psk[32];
     memset(psk, 0x44, 32);
 
-    /* Peer max_frame=200 causes B (esp32) to send 3 OFFER chunks */
+    /* Peer max_frame=200 causes B (esp32) to send 4 OFFER chunks */
     cnet_core a, b;
     sim_link_pair pair;
     setup_pair(&a, &b, &pair, CNET_AUTH_PSK, CNET_AUTH_PSK, psk, psk, 200, 512);
@@ -372,7 +372,11 @@ static void test_chunking_max200_oversize_and_cache(void)
     pump_both(&a, &b, &pair);
     TEST_ASSERT_NOT_NULL(cnet_core_find_session(&a, "node-b"));
     TEST_ASSERT_NOT_NULL(cnet_core_find_session(&b, "node-a"));
-    TEST_ASSERT_EQUAL_UINT8(3u, b.sessions[0].own_chunks_total);
+    TEST_ASSERT_EQUAL_UINT8(4u, b.sessions[0].own_chunks_total);
+    cnet_session *sa200 = cnet_core_find_session(&a, "node-b");
+    TEST_ASSERT_NOT_NULL(sa200);
+    TEST_ASSERT_EQUAL_UINT8(7u, sa200->n_peer_inst);
+    TEST_ASSERT_NOT_NULL(cnet_peer_find_instance(sa200, 2u));
     cnet_core_deinit(&a);
     cnet_core_deinit(&b);
 
@@ -388,6 +392,11 @@ static void test_chunking_max200_oversize_and_cache(void)
         TEST_ASSERT_TRUE(b.sessions[0].peer_cache_hit);
         TEST_ASSERT_EQUAL_UINT8(1u, b.sessions[0].own_chunks_total);
         TEST_ASSERT_EQUAL_UINT8(3u, sa->n_peer_abil);
+        TEST_ASSERT_EQUAL_UINT8(7u, sa->n_peer_inst);
+        const cnet_peer_inst *pi2 = cnet_peer_find_instance(sa, 2u);
+        TEST_ASSERT_NOT_NULL(pi2);
+        TEST_ASSERT_EQUAL_STRING("gpio2", pi2->name);
+        TEST_ASSERT_TRUE(cnet_peer_inst_has_ability(pi2, cnet_peer_find_ability(sa, "cnet.gpio")->aid));
         cnet_core_deinit(&a);
         cnet_core_deinit(&b);
     }

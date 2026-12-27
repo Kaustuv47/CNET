@@ -292,7 +292,7 @@ cnet_status cnet_client_request(cnet_client *c, const char *command,
 }
 
 cnet_status cnet_client_call(cnet_client *c, const char *peer, const char *ability, uint16_t instance,
-                             const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                             const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                              uint8_t *results, size_t results_cap, size_t *results_len)
 {
     if (!c || !peer || !ability || !op || (n_kv > 0u && !kv)) {
@@ -302,7 +302,7 @@ cnet_status cnet_client_call(cnet_client *c, const char *peer, const char *abili
         *results_len = 0u;
     }
 
-    uint32_t dms = (deadline_ms == 0u) ? CNET_DEFAULT_DEADLINE_MS : deadline_ms;
+    uint32_t dms = (op_timeout_ms == 0u) ? CNET_DEFAULT_OP_TIMEOUT_MS : op_timeout_ms;
     uint8_t *pbuf = (uint8_t *)malloc(CTRL_MAX_MSG);
     if (!pbuf) {
         return CNET_E_NOMEM;
@@ -324,7 +324,7 @@ cnet_status cnet_client_call(cnet_client *c, const char *peer, const char *abili
     for (size_t i = 0u; i < n_kv; i++) {
         cbor_w_cstr(&pw, kv[i] ? kv[i] : "");
     }
-    cbor_w_cstr(&pw, "deadline_ms");
+    cbor_w_cstr(&pw, "op_timeout_ms");
     cbor_w_uint(&pw, dms);
 
     if (!cbor_w_ok(&pw)) {

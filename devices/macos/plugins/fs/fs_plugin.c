@@ -36,7 +36,6 @@ typedef struct fs_state {
     const cnet_host *host;
     fs_root          roots[FS_MAX_ROOTS];
     size_t           n_roots;
-    char             inst_spec[16];
     cnet_ability     abil_def;
     cnet_abil_h     *abil_h;
 } fs_state;
@@ -666,16 +665,12 @@ static cnet_status fs_init(cnet_ctx *ctx, const cnet_host *host, void **state)
         return CNET_OK;
     }
 
-    if (st->n_roots == 1u) {
-        strcpy(st->inst_spec, "0");
-    } else {
-        snprintf(st->inst_spec, sizeof(st->inst_spec), "0-%u", (unsigned)(st->n_roots - 1u));
-    }
-
     st->abil_def.name = "cnet.fs";
-    st->abil_def.ver_major = 1u;
-    st->abil_def.ver_minor = 0u;
-    st->abil_def.instances = st->inst_spec;
+    st->abil_def.version[0] = 1u;
+    st->abil_def.version[1] = 0u;
+    st->abil_def.version[2] = 0u;
+    st->abil_def.version[3] = 0u;
+    st->abil_def.description = "Scoped local filesystem directory listing and file I/O";
     st->abil_def.ops = s_fs_ops;
     st->abil_def.n_ops = (uint8_t)(sizeof(s_fs_ops) / sizeof(s_fs_ops[0]));
     st->abil_def.events = NULL;
@@ -684,6 +679,16 @@ static cnet_status fs_init(cnet_ctx *ctx, const cnet_host *host, void **state)
     st->abil_def.n_attrs = 0u;
 
     cnet_status rst = host->ability_register(ctx, &st->abil_def, st, &st->abil_h);
+    for (size_t i = 0u; i < st->n_roots && rst == CNET_OK; i++) {
+        char iname[CNET_INST_NAME_MAX + 1];
+        snprintf(iname, sizeof(iname), "%s", st->roots[i].name);
+        cnet_instance_def idef = {(uint16_t)i, iname, NULL, 0u};
+        cnet_inst_h *ih = NULL;
+        rst = host->instance_register(ctx, &idef, &ih);
+        if (rst == CNET_OK) {
+            rst = host->instance_bind(ctx, ih, st->abil_h);
+        }
+    }
     if (rst != CNET_OK) {
         free(st);
         return rst;

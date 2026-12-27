@@ -491,7 +491,8 @@ cnet_status cnet_wire_enc_update_begin(cbor_w *w, const cnet_msg_update *m)
     if (!w || !m) {
         return CNET_E_INVAL;
     }
-    cbor_w_map(w, 3u);
+    bool has_ri = (m->n_removed_insts > 0u);
+    cbor_w_map(w, has_ri ? 4u : 3u);
     cbor_w_uint(w, 1u);
     cbor_w_bstr(w, m->hash, CNET_HASH_LEN);
     cbor_w_uint(w, 2u);
@@ -499,7 +500,14 @@ cnet_status cnet_wire_enc_update_begin(cbor_w *w, const cnet_msg_update *m)
     for (uint8_t i = 0u; i < m->n_removed; i++) {
         cbor_w_uint(w, m->removed[i]);
     }
-    cbor_w_uint(w, 3u);
+    if (has_ri) {
+        cbor_w_uint(w, 3u);
+        cbor_w_array(w, m->n_removed_insts);
+        for (uint8_t i = 0u; i < m->n_removed_insts; i++) {
+            cbor_w_uint(w, m->removed_insts[i]);
+        }
+    }
+    cbor_w_uint(w, 4u);
     cbor_w_array(w, m->n_desc);
     return finish_w(w);
 }
@@ -525,7 +533,7 @@ cnet_status cnet_wire_dec_update(cbor_r *r, cnet_msg_update *m)
         if (!cbor_r_uint(r, &key)) {
             return CNET_E_PROTO;
         }
-        if (key >= 1u && key <= 3u) {
+        if (key >= 1u && key <= 4u) {
             uint32_t bit = 1u << (uint32_t)key;
             if ((seen & bit) != 0u) {
                 return CNET_E_PROTO;
@@ -554,6 +562,21 @@ cnet_status cnet_wire_dec_update(cbor_r *r, cnet_msg_update *m)
             break;
         }
         case 3u: {
+            size_t nrem = 0u;
+            if (!cbor_r_array(r, &nrem) || nrem > CNET_MAX_PEER_INSTANCES) {
+                return CNET_E_PROTO;
+            }
+            m->n_removed_insts = (uint8_t)nrem;
+            for (size_t k = 0u; k < nrem; k++) {
+                uint64_t iid = 0u;
+                if (!cbor_r_uint(r, &iid) || iid > 0xFFFFu) {
+                    return CNET_E_PROTO;
+                }
+                m->removed_insts[k] = (uint16_t)iid;
+            }
+            break;
+        }
+        case 4u: {
             size_t nd = 0u;
             if (!cbor_r_array(r, &nd)) {
                 return CNET_E_PROTO;
@@ -579,7 +602,8 @@ cnet_status cnet_wire_dec_update(cbor_r *r, cnet_msg_update *m)
         }
     }
 
-    if ((seen & 0x0Eu) != 0x0Eu || !desc_start) {
+    uint32_t req = (1u << 1) | (1u << 2) | (1u << 4);
+    if ((seen & req) != req || !desc_start) {
         return CNET_E_PROTO;
     }
     if (!paused_at_desc) {
@@ -598,13 +622,16 @@ cnet_status cnet_wire_enc_call(cbor_w *w, const cnet_msg_call *m)
     if (!w || !m || !m->args || m->args_len == 0u) {
         return CNET_E_INVAL;
     }
-    cbor_w_array(w, 6u);
+    bool has_timeout = (m->op_timeout_ms != 0u && m->op_timeout_ms != CNET_DEFAULT_OP_TIMEOUT_MS);
+    cbor_w_array(w, has_timeout ? 6u : 5u);
     cbor_w_uint(w, m->call_id);
     cbor_w_uint(w, m->aid);
     cbor_w_uint(w, m->instance);
     cbor_w_uint(w, m->op_id);
-    cbor_w_uint(w, m->deadline_ms);
     cbor_w_raw(w, m->args, m->args_len);
+    if (has_timeout) {
+        cbor_w_uint(w, m->op_timeout_ms);
+    }
     return finish_w(w);
 }
 
@@ -616,28 +643,35 @@ cnet_status cnet_wire_dec_call(cbor_r *r, cnet_msg_call *m)
     memset(m, 0, sizeof(*m));
 
     size_t n = 0u;
-    if (!cbor_r_array(r, &n) || n != 6u) {
+    if (!cbor_r_array(r, &n) || (n != 5u && n != 6u)) {
         return CNET_E_PROTO;
     }
-    uint64_t call_id = 0u, aid = 0u, inst = 0u, op_id = 0u, deadline = 0u;
+    uint64_t call_id = 0u, aid = 0u, inst = 0u, op_id = 0u, op_timeout = 0u;
     if (!cbor_r_uint(r, &call_id) || call_id > 0xFFFFFFFFull ||
         !cbor_r_uint(r, &aid) || aid > 0xFFFFu ||
         !cbor_r_uint(r, &inst) || inst > 0xFFFFu ||
-        !cbor_r_uint(r, &op_id) || op_id > 0xFFu ||
-        !cbor_r_uint(r, &deadline) || deadline > 0xFFFFFFFFull) {
+        !cbor_r_uint(r, &op_id) || op_id > 0xFFu) {
         return CNET_E_PROTO;
     }
-    if (cbor_r_peek(r) != CBOR_T_ARRAY) {
+    if (cbor_r_peek(r) != CBOR_T_MAP) {
         return CNET_E_PROTO;
     }
-    if (!cbor_r_item_raw(r, &m->args, &m->args_len) || !cbor_r_at_end(r)) {
+    if (!cbor_r_item_raw(r, &m->args, &m->args_len)) {
+        return CNET_E_PROTO;
+    }
+    if (n == 6u) {
+        if (!cbor_r_uint(r, &op_timeout) || op_timeout > 0xFFFFFFFFull) {
+            return CNET_E_PROTO;
+        }
+    }
+    if (!cbor_r_at_end(r)) {
         return CNET_E_PROTO;
     }
     m->call_id = (uint32_t)call_id;
     m->aid = (uint16_t)aid;
     m->instance = (uint16_t)inst;
     m->op_id = (uint8_t)op_id;
-    m->deadline_ms = (uint32_t)deadline;
+    m->op_timeout_ms = (uint32_t)op_timeout;
     return CNET_OK;
 }
 

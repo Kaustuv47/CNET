@@ -109,6 +109,7 @@ CLI commands:
 ./build/wp04_full/cnet status
 ./build/wp04_full/cnet peers
 ./build/wp04_full/cnet abilities esp32-a1b2
+./build/wp04_full/cnet instances esp32-a1b2
 ./build/wp04_full/cnet describe esp32-a1b2 cnet.gpio
 ./build/wp04_full/cnet call esp32-a1b2 gpio/2 write level=1 hold_ms=500
 ./build/wp04_full/cnet call esp32-a1b2 gpio/2 read

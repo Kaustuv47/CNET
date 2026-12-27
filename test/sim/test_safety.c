@@ -218,7 +218,8 @@ static size_t enc_u64_1(uint8_t *buf, size_t cap, uint64_t v0)
 {
     cbor_w w;
     cbor_w_init(&w, buf, cap);
-    cbor_w_array(&w, 1u);
+    cbor_w_map(&w, 1u);
+    cbor_w_uint(&w, 1u);
     cbor_w_uint(&w, v0);
     TEST_ASSERT_TRUE(cbor_w_ok(&w));
     return cbor_w_len(&w);
@@ -228,8 +229,10 @@ static size_t enc_u64_2(uint8_t *buf, size_t cap, uint64_t v0, uint64_t v1)
 {
     cbor_w w;
     cbor_w_init(&w, buf, cap);
-    cbor_w_array(&w, 2u);
+    cbor_w_map(&w, 2u);
+    cbor_w_uint(&w, 1u);
     cbor_w_uint(&w, v0);
+    cbor_w_uint(&w, 2u);
     cbor_w_uint(&w, v1);
     TEST_ASSERT_TRUE(cbor_w_ok(&w));
     return cbor_w_len(&w);
@@ -262,11 +265,11 @@ static void test_gpio_ops_watch_and_bluetooth_stub(void)
 
     uint8_t args[32], res[64];
     size_t alen = 0u, rlen = 0u;
-    uint8_t empty_arr[1] = {0x80u};
+    uint8_t empty_map[1] = {0xA0u};
 
     /* Initial default level is 0 on allowed pin 2 */
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(0u, decode_u8_result(res, rlen));
 
     /* Disallowed pin 3 -> CNET_E_NOENT */
@@ -291,12 +294,12 @@ static void test_gpio_ops_watch_and_bluetooth_stub(void)
 
     /* Read confirms 1 */
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(1u, decode_u8_result(res, rlen));
 
     /* Toggle -> 0 and emits second edge event */
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 4u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_size_t(2u, evs.count);
     TEST_ASSERT_EQUAL_UINT8(0u, evs.last_level);
 
@@ -358,7 +361,7 @@ static void test_gpio_hold_cancel_and_opposite_level(void)
 
     uint8_t args[32], res[64];
     size_t alen = 0u, rlen = 0u;
-    uint8_t empty_arr[1] = {0x80u};
+    uint8_t empty_map[1] = {0xA0u};
 
     /* Write level=1 with hold_ms=200 */
     alen = enc_u64_2(args, sizeof(args), 1u, 200u);
@@ -368,7 +371,7 @@ static void test_gpio_hold_cancel_and_opposite_level(void)
     cnet_pal_sim_advance(100u);
     pump_both(&s_a, &s_b, &s_pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(1u, decode_u8_result(res, rlen));
 
     /* Write level=1 without hold_ms cancels pending hold timer */
@@ -379,7 +382,7 @@ static void test_gpio_hold_cancel_and_opposite_level(void)
     cnet_pal_sim_advance(250u);
     pump_both(&s_a, &s_b, &s_pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(1u, decode_u8_result(res, rlen));
 
     /* Write level=0 with hold_ms=150 -> reverts to opposite level (1) after expiry */
@@ -387,13 +390,13 @@ static void test_gpio_hold_cancel_and_opposite_level(void)
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 1u,
                                              args, alen, res, &rlen));
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(0u, decode_u8_result(res, rlen));
 
     cnet_pal_sim_advance(160u);
     pump_both(&s_a, &s_b, &s_pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(1u, decode_u8_result(res, rlen));
 
     cnet_core_deinit(&s_a);
@@ -417,15 +420,15 @@ static void test_gpio_peer_lost_and_ro_protection(void)
 
     uint8_t args[32], res[64];
     size_t alen = 0u, rlen = 0u;
-    uint8_t empty_arr[1] = {0x80u};
+    uint8_t empty_map[1] = {0xA0u};
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     alen = enc_u64_1(args, sizeof(args), 1u);
     TEST_ASSERT_EQUAL_INT(CNET_E_PERM, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 1u,
                                                  args, alen, res, &rlen));
     TEST_ASSERT_EQUAL_INT(CNET_E_PERM, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 4u,
-                                                 empty_arr, 1u, res, &rlen));
+                                                 empty_map, 1u, res, &rlen));
 
     cnet_core_deinit(&s_a);
     cnet_core_deinit(&s_b);
@@ -461,10 +464,10 @@ static void test_gpio_peer_lost_and_ro_protection(void)
     p_gpio = cnet_peer_find_ability(s_ab, "cnet.gpio");
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(0u, decode_u8_result(res, rlen));
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 4u, 2u,
-                                             empty_arr, 1u, res, &rlen));
+                                             empty_map, 1u, res, &rlen));
     TEST_ASSERT_EQUAL_UINT8(0u, decode_u8_result(res, rlen));
 
     cnet_core_deinit(&s_a);
@@ -510,7 +513,7 @@ static void test_1000_cycle_soak(void)
     uint8_t args_on[8], args_off[8], res[64];
     size_t len_on = enc_u64_1(args_on, sizeof(args_on), 1u);
     size_t len_off = enc_u64_1(args_off, sizeof(args_off), 0u);
-    uint8_t empty_arr[1] = {0x80u};
+    uint8_t empty_map[1] = {0xA0u};
     size_t rlen = 0u;
 
     for (int iter = 0; iter < 1000; iter++) {
@@ -525,7 +528,7 @@ static void test_1000_cycle_soak(void)
         TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 1u,
                                                  args_on, len_on, res, &rlen));
         TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 2u,
-                                                 empty_arr, 1u, res, &rlen));
+                                                 empty_map, 1u, res, &rlen));
         TEST_ASSERT_EQUAL_UINT8(1u, decode_u8_result(res, rlen));
 
         TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 2u, 1u,

@@ -13,14 +13,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TERM_MAX_PEERS     16u
+#define TERM_MAX_PEERS     32u
 #define TERM_MAX_ABILS     32u
-#define TERM_MAX_OPS       24u
+#define TERM_MAX_INSTS     64u
+#define TERM_MAX_OPS       32u
 #define TERM_MAX_EVS       16u
 #define TERM_MAX_ATTRS     16u
 #define TERM_MAX_PARAMS    16u
-#define TERM_MAX_ENUMS     16u
-#define TERM_MAX_LIVE_VALS 32u
+#define TERM_MAX_ENUMS     24u
+#define TERM_MAX_LIVE_VALS 256u
 
 typedef struct term_host_status {
     char     name[CNET_NAME_MAX + 1];
@@ -46,14 +47,14 @@ typedef struct term_peer {
 typedef struct term_op {
     uint8_t id;
     char    name[CNET_OP_NAME_MAX + 1];
-    char    args_sig[128];
-    char    ret_sig[128];
+    char    args_sig[256];
+    char    ret_sig[256];
 } term_op;
 
 typedef struct term_ev {
     uint8_t id;
     char    name[CNET_OP_NAME_MAX + 1];
-    char    fields_sig[128];
+    char    fields_sig[256];
 } term_ev;
 
 typedef struct term_attr {
@@ -62,19 +63,26 @@ typedef struct term_attr {
 } term_attr;
 
 typedef struct term_abil {
-    uint16_t      aid;
-    char          name[CNET_ABIL_NAME_MAX + 1];
-    uint8_t       ver_major;
-    uint8_t       ver_minor;
-    char          instances_spec[128];
-    cnet_inst_set insts;
-    term_op       ops[TERM_MAX_OPS];
-    size_t        n_ops;
-    term_ev       evs[TERM_MAX_EVS];
-    size_t        n_evs;
-    term_attr     attrs[TERM_MAX_ATTRS];
-    size_t        n_attrs;
+    uint16_t  aid;
+    char      name[CNET_ABIL_NAME_MAX + 1];
+    uint8_t   version[CNET_ABIL_VER_LEN];
+    char      description[CNET_ABIL_DESC_MAX + 1];
+    term_op   ops[TERM_MAX_OPS];
+    size_t    n_ops;
+    term_ev   evs[TERM_MAX_EVS];
+    size_t    n_evs;
+    term_attr attrs[TERM_MAX_ATTRS];
+    size_t    n_attrs;
 } term_abil;
+
+typedef struct term_inst {
+    uint16_t  id;
+    char      name[CNET_INST_NAME_MAX + 1];
+    uint16_t  aids[TERM_MAX_ABILS];
+    size_t    n_aids;
+    term_attr attrs[TERM_MAX_ATTRS];
+    size_t    n_attrs;
+} term_inst;
 
 typedef struct term_sig_param {
     char   name[32];
@@ -94,7 +102,7 @@ typedef struct term_live_val {
     char        value[256];
 } term_live_val;
 
-/* Resolves the cnetd Unix socket path from explicit arg, $CNET_SOCK, workspace build paths, or $HOME. */
+/* Resolves the cnetd control socket path from CLI, env, standard user/system paths, or dev builds. */
 const char *term_resolve_socket(const char *cli_sock, char *buf, size_t cap);
 
 /* Connects or reconnects to the daemon socket. */
@@ -120,27 +128,51 @@ cnet_status term_fetch_abilities(cnet_client *cli, const char *peer,
                                  term_abil *out, size_t max_out, size_t *count_out,
                                  bool include_core);
 
-/* Enumerates concrete instance numbers contained in `set`, up to `max_out`. */
-size_t term_enumerate_instances(const cnet_inst_set *set, uint16_t *out, size_t max_out);
+/* Decodes a CBOR `instances` descriptor array; optionally ensures inst 0 carries implicit aid 0. */
+cnet_status term_decode_instances(const uint8_t *cbor, size_t len,
+                                  term_inst *out, size_t max_out, size_t *count_out,
+                                  bool ensure_core_inst0);
+
+/* Fetches exported instances and bound capability IDs for a connected peer. */
+cnet_status term_fetch_instances(cnet_client *cli, const char *peer,
+                                 term_inst *out, size_t max_out, size_t *count_out,
+                                 bool ensure_core_inst0);
+
+/* Lookup helpers linking instances and capabilities cleanly. */
+const term_abil *term_find_abil_by_aid(const term_abil *abils, size_t n_abils, uint16_t aid);
+const term_inst *term_find_inst_by_id(const term_inst *insts, size_t n_insts, uint16_t id);
+bool             term_inst_has_aid(const term_inst *inst, uint16_t aid);
+size_t           term_instances_for_ability(const term_inst *insts, size_t n_insts, uint16_t aid,
+                                            uint16_t *out, size_t max_out);
 
 /* Parses CNET signature grammar (e.g. `level:u8,hold_ms:u32?`) into prompt descriptors. */
 cnet_status term_parse_sig_params(const char *sig, term_sig_param *out, size_t max_out, size_t *count_out);
 
 /* Executes a remote ability call and formats the CBOR reply diagnostic string. */
 cnet_status term_call_op(cnet_client *cli, const char *peer, const char *ability, uint16_t inst,
-                         const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                         const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                          cnet_status *op_status_out, char *diag_out, size_t diag_cap);
 
-/* Probes safe parameterless read/status operations on a peer's capabilities to show live values. */
+/* Probes safe parameterless read/status operations across discovered instances and bound capabilities. */
 void term_probe_live_values(cnet_client *cli, const char *peer,
                             const term_abil *abils, size_t n_abils,
+                            const term_inst *insts, size_t n_insts,
                             term_live_val *vals, size_t max_vals, size_t *n_vals);
 
-/* Expands short ability aliases (core, gpio, wifi, fs, bluetooth -> cnet.<name>). */
+/* Expands unqualified ability names (`gpio` -> `cnet.gpio`) while preserving qualified names (`vendor.cap`). */
 const char *term_normalize_ability(const char *s, char *buf, size_t cap);
+
+/* Resolves an ability token (exact name, `cnet.<tok>`, or unique `.suffix`) against discovered capabilities. */
+bool term_resolve_ability_name(const term_abil *abils, size_t n_abils,
+                               const char *tok, char *out, size_t cap);
 
 /* Parses `<ability>[/<inst>]` into normalized ability name and optional instance id. */
 bool term_parse_abil_inst(const char *arg, char *abil_out, size_t abil_cap,
                           uint16_t *inst_out, bool *has_inst_out);
+
+/* Parses `<ability>[/<inst>]` resolving shorthands against `abils` when available. */
+bool term_parse_abil_inst_for(const term_abil *abils, size_t n_abils, const char *arg,
+                              char *abil_out, size_t abil_cap,
+                              uint16_t *inst_out, bool *has_inst_out);
 
 #endif /* TERM_BACKEND_H */

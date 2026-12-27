@@ -1,6 +1,7 @@
 #include "cnet/cnet_plugin.h"
 #include "testfix.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -188,7 +189,7 @@ static const cnet_op s_bt_ops[] = {
     {1u, "scan", "duration_ms:u16", "addr:str,rssi:i8,name:str", 0u, bt_scan},
 };
 static const cnet_ability s_bt_abil = {
-    "cnet.bluetooth", 1u, 0u, "", s_bt_ops, 1u, NULL, 0u, NULL, 0u
+    "cnet.bluetooth", {1u, 0u, 0u, 0u}, "BLE device scan", s_bt_ops, 1u, NULL, 0u, NULL, 0u
 };
 
 static const cnet_op s_wifi_ops[] = {
@@ -196,7 +197,7 @@ static const cnet_op s_wifi_ops[] = {
     {2u, "status", "", "connected:bool,ssid:str,ip:str", 0u, wifi_status},
 };
 static const cnet_ability s_wifi_abil = {
-    "cnet.wifi", 1u, 0u, "", s_wifi_ops, 2u, NULL, 0u, NULL, 0u
+    "cnet.wifi", {1u, 0u, 0u, 0u}, "Wi-Fi scan and status", s_wifi_ops, 2u, NULL, 0u, NULL, 0u
 };
 
 static const cnet_op s_gpio_ops[] = {
@@ -210,7 +211,7 @@ static const cnet_attr s_gpio_attrs[] = {
     {"voltage_mv", CNET_ATTR_UINT, 3300u, NULL},
 };
 static const cnet_ability s_gpio_abil = {
-    "cnet.gpio", 1u, 0u, "1-2,4-5,18-19", s_gpio_ops, 2u, s_gpio_evs, 1u, s_gpio_attrs, 1u
+    "cnet.gpio", {1u, 0u, 0u, 0u}, "GPIO pin I/O and edges", s_gpio_ops, 2u, s_gpio_evs, 1u, s_gpio_attrs, 1u
 };
 
 static const cnet_op s_fs_ops[] = {
@@ -218,7 +219,7 @@ static const cnet_op s_fs_ops[] = {
     {2u, "read", "path:str,offset:u64,len:u32", "data:bytes", CNET_OPF_BLOCKING, fs_read},
 };
 static const cnet_ability s_fs_abil = {
-    "cnet.fs", 1u, 0u, "0-1", s_fs_ops, 2u, NULL, 0u, NULL, 0u
+    "cnet.fs", {1u, 0u, 0u, 0u}, "Filesystem directory and file read", s_fs_ops, 2u, NULL, 0u, NULL, 0u
 };
 
 static cnet_status testfix_init(cnet_ctx *ctx, const cnet_host *host, void **state)
@@ -236,15 +237,48 @@ static cnet_status testfix_init(cnet_ctx *ctx, const cnet_host *host, void **sta
     const char *set_name = host->cfg_get(ctx, "testfix.set");
     bool is_mac = (set_name && strcmp(set_name, "mac") == 0);
 
+    cnet_inst_h *inst0 = NULL;
+    cnet_instance_def def0 = {0u, "node", NULL, 0u};
     cnet_status rc = host->ability_register(ctx, &s_bt_abil, st, &st->h_bt);
+    if (rc == CNET_OK) {
+        rc = host->instance_register(ctx, &def0, &inst0);
+    }
+    if (rc == CNET_OK) {
+        rc = host->instance_bind(ctx, inst0, st->h_bt);
+    }
     if (rc == CNET_OK) {
         rc = host->ability_register(ctx, &s_wifi_abil, st, &st->h_wifi);
     }
     if (rc == CNET_OK) {
+        rc = host->instance_bind(ctx, inst0, st->h_wifi);
+    }
+    if (rc == CNET_OK) {
         if (is_mac) {
             rc = host->ability_register(ctx, &s_fs_abil, st, &st->h_fs);
+            if (rc == CNET_OK) {
+                rc = host->instance_bind(ctx, inst0, st->h_fs);
+            }
+            if (rc == CNET_OK) {
+                cnet_instance_def def1 = {1u, "root1", NULL, 0u};
+                cnet_inst_h *inst1 = NULL;
+                rc = host->instance_register(ctx, &def1, &inst1);
+                if (rc == CNET_OK) {
+                    rc = host->instance_bind(ctx, inst1, st->h_fs);
+                }
+            }
         } else {
+            static const uint16_t k_gpio_pins[6] = {1u, 2u, 4u, 5u, 18u, 19u};
             rc = host->ability_register(ctx, &s_gpio_abil, st, &st->h_gpio);
+            for (size_t i = 0u; i < 6u && rc == CNET_OK; i++) {
+                char iname[16];
+                snprintf(iname, sizeof(iname), "gpio%u", (unsigned)k_gpio_pins[i]);
+                cnet_instance_def gdef = {k_gpio_pins[i], iname, NULL, 0u};
+                cnet_inst_h *gh = NULL;
+                rc = host->instance_register(ctx, &gdef, &gh);
+                if (rc == CNET_OK) {
+                    rc = host->instance_bind(ctx, gh, st->h_gpio);
+                }
+            }
         }
     }
     if (rc != CNET_OK) {

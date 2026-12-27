@@ -139,6 +139,108 @@ static void test_term_sig_and_abil_parsing(void)
     TEST_ASSERT_EQUAL_STRING("cnet.wifi", abil);
     TEST_ASSERT_EQUAL_UINT16(0u, inst);
     TEST_ASSERT_FALSE(has_inst);
+
+    TEST_ASSERT_TRUE(term_parse_abil_inst("relay/3", abil, sizeof(abil), &inst, &has_inst));
+    TEST_ASSERT_EQUAL_STRING("cnet.relay", abil);
+    TEST_ASSERT_EQUAL_UINT16(3u, inst);
+    TEST_ASSERT_TRUE(has_inst);
+
+    TEST_ASSERT_TRUE(term_parse_abil_inst("acme.motor/7", abil, sizeof(abil), &inst, &has_inst));
+    TEST_ASSERT_EQUAL_STRING("acme.motor", abil);
+    TEST_ASSERT_EQUAL_UINT16(7u, inst);
+    TEST_ASSERT_TRUE(has_inst);
+}
+
+static void test_term_universal_custom_device_schema(void)
+{
+    /* Verify arbitrary non-ESP32 vendor capabilities, floats, bools, bytes, attrs, events */
+    uint8_t buf[1024];
+    cbor_w w;
+    cbor_w_init(&w, buf, sizeof(buf));
+    const uint8_t therm_ver[4] = {2u, 1u, 0u, 3u};
+    cbor_w_array(&w, 1u);
+    cbor_w_map(&w, 8u);
+    cbor_w_uint(&w, 0u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 9u);
+    cbor_w_uint(&w, 2u);
+    cbor_w_cstr(&w, "acme.thermostat");
+    cbor_w_uint(&w, 3u);
+    cbor_w_bstr(&w, therm_ver, 4u);
+    cbor_w_uint(&w, 4u);
+    cbor_w_cstr(&w, "Smart thermostat target setpoint and ambient measurement");
+    cbor_w_uint(&w, 5u);
+    cbor_w_array(&w, 2u);
+    cbor_w_map(&w, 4u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 2u);
+    cbor_w_cstr(&w, "set_target");
+    cbor_w_uint(&w, 3u);
+    cbor_w_cstr(&w, "temp:f32,eco:bool,mode:enum(heat,cool,auto),tag:str?");
+    cbor_w_uint(&w, 4u);
+    cbor_w_cstr(&w, "");
+    cbor_w_map(&w, 4u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 2u);
+    cbor_w_uint(&w, 2u);
+    cbor_w_cstr(&w, "measure");
+    cbor_w_uint(&w, 3u);
+    cbor_w_cstr(&w, "");
+    cbor_w_uint(&w, 4u);
+    cbor_w_cstr(&w, "temp:f32");
+    cbor_w_uint(&w, 6u);
+    cbor_w_array(&w, 1u);
+    cbor_w_map(&w, 3u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 1u);
+    cbor_w_uint(&w, 2u);
+    cbor_w_cstr(&w, "overtemp");
+    cbor_w_uint(&w, 3u);
+    cbor_w_cstr(&w, "temp:f32,raw:bytes");
+    cbor_w_uint(&w, 7u);
+    cbor_w_map(&w, 1u);
+    cbor_w_cstr(&w, "unit");
+    cbor_w_cstr(&w, "C");
+    TEST_ASSERT_TRUE(cbor_w_ok(&w));
+
+    term_abil abils[4];
+    size_t n_abils = 0u;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, term_decode_abilities(buf, cbor_w_len(&w), abils, 4u, &n_abils, true));
+    TEST_ASSERT_EQUAL_size_t(2u, n_abils);
+    TEST_ASSERT_EQUAL_STRING("acme.thermostat", abils[1].name);
+    TEST_ASSERT_EQUAL_UINT8(2u, abils[1].version[0]);
+    TEST_ASSERT_EQUAL_UINT8(1u, abils[1].version[1]);
+    TEST_ASSERT_EQUAL_UINT8(0u, abils[1].version[2]);
+    TEST_ASSERT_EQUAL_UINT8(3u, abils[1].version[3]);
+    TEST_ASSERT_EQUAL_STRING("Smart thermostat target setpoint and ambient measurement", abils[1].description);
+    TEST_ASSERT_EQUAL_size_t(1u, abils[1].n_attrs);
+    TEST_ASSERT_EQUAL_STRING("unit", abils[1].attrs[0].key);
+    TEST_ASSERT_EQUAL_size_t(1u, abils[1].n_evs);
+    TEST_ASSERT_EQUAL_STRING("overtemp", abils[1].evs[0].name);
+    TEST_ASSERT_EQUAL_STRING("temp:f32,raw:bytes", abils[1].evs[0].fields_sig);
+
+    char resolved[64];
+    uint16_t inst = 0u;
+    bool has_inst = false;
+    TEST_ASSERT_TRUE(term_resolve_ability_name(abils, n_abils, "thermostat", resolved, sizeof(resolved)));
+    TEST_ASSERT_EQUAL_STRING("acme.thermostat", resolved);
+    TEST_ASSERT_TRUE(term_parse_abil_inst_for(abils, n_abils, "thermostat/11",
+                                              resolved, sizeof(resolved), &inst, &has_inst));
+    TEST_ASSERT_EQUAL_STRING("acme.thermostat", resolved);
+    TEST_ASSERT_EQUAL_UINT16(11u, inst);
+    TEST_ASSERT_TRUE(has_inst);
+
+    term_sig_param params[TERM_MAX_PARAMS];
+    size_t n_params = 0u;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, term_parse_sig_params(abils[1].ops[0].args_sig,
+                                                         params, TERM_MAX_PARAMS, &n_params));
+    TEST_ASSERT_EQUAL_size_t(4u, n_params);
+    TEST_ASSERT_EQUAL_STRING("f32", params[0].type_desc);
+    TEST_ASSERT_EQUAL_STRING("bool", params[1].type_desc);
+    TEST_ASSERT_TRUE(params[2].is_enum);
+    TEST_ASSERT_TRUE(params[3].optional);
 }
 
 static void test_term_cbor_decode_peers_and_abilities(void)
@@ -172,19 +274,20 @@ static void test_term_cbor_decode_peers_and_abilities(void)
     TEST_ASSERT_EQUAL_STRING("ready", peers[0].state);
     TEST_ASSERT_EQUAL_UINT8(0u, peers[0].profile);
 
+    const uint8_t gpio_ver[4] = {1u, 0u, 0u, 0u};
     cbor_w_init(&w, buf, sizeof(buf));
     cbor_w_array(&w, 1u);
-    cbor_w_map(&w, 5u);
+    cbor_w_map(&w, 6u);
+    cbor_w_uint(&w, 0u);
+    cbor_w_uint(&w, 1u);
     cbor_w_uint(&w, 1u);
     cbor_w_uint(&w, 2u);
     cbor_w_uint(&w, 2u);
     cbor_w_cstr(&w, "cnet.gpio");
     cbor_w_uint(&w, 3u);
-    cbor_w_array(&w, 2u);
-    cbor_w_uint(&w, 1u);
-    cbor_w_uint(&w, 0u);
+    cbor_w_bstr(&w, gpio_ver, 4u);
     cbor_w_uint(&w, 4u);
-    cbor_w_cstr(&w, "2,4-5");
+    cbor_w_cstr(&w, "Digital GPIO pin control");
     cbor_w_uint(&w, 5u);
     cbor_w_array(&w, 1u);
     cbor_w_map(&w, 4u);
@@ -204,17 +307,55 @@ static void test_term_cbor_decode_peers_and_abilities(void)
     TEST_ASSERT_EQUAL_size_t(2u, n_abils);
     TEST_ASSERT_EQUAL_STRING("cnet.core", abils[0].name);
     TEST_ASSERT_EQUAL_STRING("cnet.gpio", abils[1].name);
-    TEST_ASSERT_EQUAL_STRING("2,4-5", abils[1].instances_spec);
-    TEST_ASSERT_TRUE(cnet_inst_contains(&abils[1].insts, 2u));
-    TEST_ASSERT_TRUE(cnet_inst_contains(&abils[1].insts, 5u));
-    TEST_ASSERT_FALSE(cnet_inst_contains(&abils[1].insts, 3u));
 
-    uint16_t insts[8];
-    size_t n_insts = term_enumerate_instances(&abils[1].insts, insts, 8u);
-    TEST_ASSERT_EQUAL_size_t(3u, n_insts);
-    TEST_ASSERT_EQUAL_UINT16(2u, insts[0]);
-    TEST_ASSERT_EQUAL_UINT16(4u, insts[1]);
-    TEST_ASSERT_EQUAL_UINT16(5u, insts[2]);
+    /* Decode heterogeneous independent instances: #1 has 2 ops (aid 1), #2 has 10 ops (aids 1 + 2) */
+    uint8_t ibuf[256];
+    cbor_w iw;
+    cbor_w_init(&iw, ibuf, sizeof(ibuf));
+    cbor_w_array(&iw, 2u);
+    cbor_w_map(&iw, 4u);
+    cbor_w_uint(&iw, 0u);
+    cbor_w_uint(&iw, 2u);
+    cbor_w_uint(&iw, 1u);
+    cbor_w_uint(&iw, 1u);
+    cbor_w_uint(&iw, 2u);
+    cbor_w_cstr(&iw, "ep_basic");
+    cbor_w_uint(&iw, 3u);
+    cbor_w_array(&iw, 1u);
+    cbor_w_uint(&iw, 1u);
+    cbor_w_map(&iw, 4u);
+    cbor_w_uint(&iw, 0u);
+    cbor_w_uint(&iw, 2u);
+    cbor_w_uint(&iw, 1u);
+    cbor_w_uint(&iw, 2u);
+    cbor_w_uint(&iw, 2u);
+    cbor_w_cstr(&iw, "ep_full");
+    cbor_w_uint(&iw, 3u);
+    cbor_w_array(&iw, 2u);
+    cbor_w_uint(&iw, 1u);
+    cbor_w_uint(&iw, 2u);
+    TEST_ASSERT_TRUE(cbor_w_ok(&iw));
+
+    term_inst tinsts[8];
+    size_t n_tinsts = 0u;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, term_decode_instances(ibuf, cbor_w_len(&iw), tinsts, 8u, &n_tinsts, true));
+    TEST_ASSERT_EQUAL_size_t(3u, n_tinsts); /* #0 (core) + #1 + #2 */
+    TEST_ASSERT_EQUAL_UINT16(0u, tinsts[0].id);
+    TEST_ASSERT_EQUAL_UINT16(1u, tinsts[1].id);
+    TEST_ASSERT_EQUAL_STRING("ep_basic", tinsts[1].name);
+    TEST_ASSERT_EQUAL_size_t(1u, tinsts[1].n_aids);
+    TEST_ASSERT_EQUAL_UINT16(2u, tinsts[2].id);
+    TEST_ASSERT_EQUAL_STRING("ep_full", tinsts[2].name);
+    TEST_ASSERT_EQUAL_size_t(2u, tinsts[2].n_aids);
+
+    uint16_t bound[8];
+    size_t n_bound = term_instances_for_ability(tinsts, n_tinsts, 2u, bound, 8u);
+    TEST_ASSERT_EQUAL_size_t(1u, n_bound);
+    TEST_ASSERT_EQUAL_UINT16(2u, bound[0]);
+    n_bound = term_instances_for_ability(tinsts, n_tinsts, 1u, bound, 8u);
+    TEST_ASSERT_EQUAL_size_t(2u, n_bound);
+    TEST_ASSERT_EQUAL_UINT16(1u, bound[0]);
+    TEST_ASSERT_EQUAL_UINT16(2u, bound[1]);
 }
 
 static void test_term_live_discover_and_change_value(void)
@@ -330,18 +471,26 @@ static void test_term_live_discover_and_change_value(void)
     snprintf(script_path, sizeof(script_path), "%s/in.txt", s_root);
     snprintf(out_path, sizeof(out_path), "%s/out.txt", s_root);
 
+    /* Navigate Capabilities -> Choose Instance -> Locked Operations Loop (plus back/insts) */
     FILE *fs = fopen(script_path, "w");
     TEST_ASSERT_NOT_NULL(fs);
     fprintf(fs,
             "1\n"
             "gpio\n"
             "1\n"
-            "2\n"
+            "1\n"
             "1\n"
             "\n"
-            "set gpio/4 write level=1\n"
-            "get gpio/2 read\n"
-            "set gpio/2 toggle\n"
+            "4\n"
+            "b\n"
+            "2\n"
+            "1\n"
+            "1\n"
+            "\n"
+            "b\n"
+            "b\n"
+            "insts\n"
+            "get gpio/4 read\n"
             "q\n");
     fclose(fs);
 
@@ -359,15 +508,30 @@ static void test_term_live_discover_and_change_value(void)
     out_buf[got] = '\0';
 
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "esp-sim"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "cnet.gpio"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "#2.read=[0]"), out_buf);
+    const char *caps_hdr = strstr(out_buf, ":: Capabilities");
+    const char *choose_hdr = strstr(out_buf, ":: Choose Instance");
+    TEST_ASSERT_NOT_NULL_MESSAGE(caps_hdr, out_buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(choose_hdr, out_buf);
+    TEST_ASSERT_TRUE(choose_hdr > caps_hdr);
+    /* Capabilities screen shows only capability names & versions, not full operations/values */
+    size_t caps_len = (size_t)(choose_hdr - caps_hdr);
+    char caps_sec[2048];
+    TEST_ASSERT_TRUE(caps_len < sizeof(caps_sec));
+    memcpy(caps_sec, caps_hdr, caps_len);
+    caps_sec[caps_len] = '\0';
+    TEST_ASSERT_NOT_NULL(strstr(caps_sec, "cnet.gpio"));
+    TEST_ASSERT_NOT_NULL(strstr(caps_sec, "v1.0.0.0"));
+    TEST_ASSERT_NOT_NULL(strstr(caps_sec, "Digital GPIO pin control"));
+    TEST_ASSERT_NULL_MESSAGE(strstr(caps_sec, "write, read"), caps_sec);
+    TEST_ASSERT_NULL_MESSAGE(strstr(caps_sec, "values:"), caps_sec);
+
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "Operations (looping on #2):"), out_buf);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/2.write -> status=0"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "#2.read=[1]"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/4.write -> status=0"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "#4.read=[1]"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/2.read -> status=0 results=[1]"), out_buf);
     TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/2.toggle -> status=0"), out_buf);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "#2.read=[0]"), out_buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "Operations (looping on #4):"), out_buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/4.write -> status=0"), out_buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, ":: Instances"), out_buf);
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out_buf, "OK cnet.gpio/4.read -> status=0 results=[1]"), out_buf);
 }
 
 int main(void)
@@ -375,6 +539,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_term_sig_and_abil_parsing);
     RUN_TEST(test_term_cbor_decode_peers_and_abilities);
+    RUN_TEST(test_term_universal_custom_device_schema);
     RUN_TEST(test_term_live_discover_and_change_value);
     return UNITY_END();
 }

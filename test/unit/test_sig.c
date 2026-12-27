@@ -104,48 +104,75 @@ static void test_sig_check_args_and_enums(void)
     uint8_t buf[64];
     cbor_w w;
 
-    /* [1] */
+    /* {1: 1} */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 1);
+    cbor_w_map(&w, 1);
+    cbor_w_uint(&w, 1);
     cbor_w_uint(&w, 1);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
-    /* [1, 100] */
+    /* {1: 1, 2: 100} */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 2);
+    cbor_w_map(&w, 2);
     cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 2);
     cbor_w_uint(&w, 100);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
-    /* [] -> ARGS */
+    /* Skipping arg 2 while passing arg 3: {1: 1, 3: 500} */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 0);
+    cbor_w_map(&w, 2);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 3);
+    cbor_w_uint(&w, 500);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("level:u8,opt1:u16?,opt2:u32?", buf, cbor_w_len(&w)));
+
+    /* {} missing required key 1 -> ARGS */
+    cbor_w_init(&w, buf, sizeof(buf));
+    cbor_w_map(&w, 0);
     TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
-    /* [256] -> ARGS */
+    /* {1: 256} -> ARGS */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 1);
+    cbor_w_map(&w, 1);
+    cbor_w_uint(&w, 1);
     cbor_w_uint(&w, 256);
     TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
-    /* [1, 2, 3] -> ARGS */
+    /* {1: 1, 2: 2, 3: 3} extra unknown key -> ARGS */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 3);
+    cbor_w_map(&w, 3);
+    cbor_w_uint(&w, 1);
     cbor_w_uint(&w, 1);
     cbor_w_uint(&w, 2);
+    cbor_w_uint(&w, 2);
+    cbor_w_uint(&w, 3);
     cbor_w_uint(&w, 3);
     TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
-    /* ["x"] -> ARGS */
+    /* {1: "x"} -> ARGS */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 1);
+    cbor_w_map(&w, 1);
+    cbor_w_uint(&w, 1);
     cbor_w_cstr(&w, "x");
+    TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
+
+    /* Duplicate key -> ARGS */
+    cbor_w_init(&w, buf, sizeof(buf));
+    cbor_w_map(&w, 2);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 1);
+    cbor_w_uint(&w, 1);
     TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_check_args("level:u8,hold_ms:u32?", buf, cbor_w_len(&w)));
 
     /* Enum bounds: 0,1,2 valid; 3 invalid */
     for (uint64_t idx = 0; idx < 4; idx++) {
         cbor_w_init(&w, buf, sizeof(buf));
-        cbor_w_array(&w, 1);
+        cbor_w_map(&w, 1);
+        cbor_w_uint(&w, 1);
         cbor_w_uint(&w, idx);
         cnet_status exp = (idx < 3) ? CNET_OK : CNET_E_ARGS;
         TEST_ASSERT_EQUAL_INT(exp, cnet_sig_check_args("m:enum(a,b,c)", buf, cbor_w_len(&w)));
@@ -153,8 +180,10 @@ static void test_sig_check_args_and_enums(void)
 
     /* f32/f64 accept floats and ints */
     cbor_w_init(&w, buf, sizeof(buf));
-    cbor_w_array(&w, 2);
+    cbor_w_map(&w, 2);
+    cbor_w_uint(&w, 1);
     cbor_w_int(&w, -5);
+    cbor_w_uint(&w, 2);
     cbor_w_f64(&w, 2.5);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("a:f32,b:f64", buf, cbor_w_len(&w)));
 }
@@ -166,13 +195,13 @@ static void test_sig_encode_kv(void)
 
     const char *kv1[] = {"level=1"};
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_encode_kv("level:u8,hold_ms:u32?", kv1, 1, out, sizeof(out), &len));
-    TEST_ASSERT_EQUAL_size_t(2, len);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(((const uint8_t[]){0x81, 0x01}), out, 2);
+    TEST_ASSERT_EQUAL_size_t(3, len);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(((const uint8_t[]){0xa1, 0x01, 0x01}), out, 3);
 
     const char *kv2[] = {"level=1", "hold_ms=2000"};
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_encode_kv("level:u8,hold_ms:u32?", kv2, 2, out, sizeof(out), &len));
-    TEST_ASSERT_EQUAL_size_t(5, len);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(((const uint8_t[]){0x82, 0x01, 0x19, 0x07, 0xd0}), out, 5);
+    TEST_ASSERT_EQUAL_size_t(7, len);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(((const uint8_t[]){0xa2, 0x01, 0x01, 0x02, 0x19, 0x07, 0xd0}), out, 7);
 
     /* Unnamed positional + named + hex + bool + enum + bytes */
     const char *kv3[] = {"2=true", "1=0x10", "m=out", "data=deadbeef"};
@@ -185,9 +214,15 @@ static void test_sig_encode_kv(void)
                           cnet_sig_encode_kv("u8,bool,enum(in,out),bytes", kv4, 4, out, sizeof(out), &len));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("u8,bool,enum(in,out),bytes", out, len));
 
-    /* Skipping intermediate optional item -> ARGS */
+    /* Skipping intermediate optional item now works cleanly -> {2: 2}! */
     const char *kv_skip[] = {"b=2"};
-    TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_encode_kv("a:u8?,b:u8?", kv_skip, 1, out, sizeof(out), &len));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_encode_kv("a:u8?,b:u8?", kv_skip, 1, out, sizeof(out), &len));
+    TEST_ASSERT_EQUAL_size_t(3, len);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(((const uint8_t[]){0xa1, 0x02, 0x02}), out, 3);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_sig_check_args("a:u8?,b:u8?", out, len));
+
+    /* Omitting required key -> ARGS */
+    TEST_ASSERT_EQUAL_INT(CNET_E_ARGS, cnet_sig_encode_kv("a:u8,b:u8?", kv_skip, 1, out, sizeof(out), &len));
 
     /* Bad hex / out of range -> ARGS */
     const char *kv_bad_hex[] = {"data=abc"};

@@ -18,12 +18,7 @@ enum {
 
 static void unregister_plugin_abilities(cnet_core *c, uint8_t plugin_idx)
 {
-    for (size_t i = 0u; i < CNET_MAX_LOCAL_ABILITIES; i++) {
-        if (c->abil.items[i].in_use && c->abil.items[i].alive &&
-            c->abil.items[i].plugin_idx == plugin_idx) {
-            (void)cnet_abil_unregister(&c->abil, &c->abil.items[i]);
-        }
-    }
+    cnet_abil_unregister_plugin(&c->abil, plugin_idx);
 }
 
 static void close_plugin_links(cnet_core *c, uint8_t plugin_idx)

@@ -411,37 +411,43 @@ static bool check_one_arg(cbor_r *r, const sig_item *it)
     }
 }
 
-cnet_status cnet_sig_check_args(const char *sig, const uint8_t *cbor_array, size_t n)
+cnet_status cnet_sig_check_args(const char *sig, const uint8_t *cbor_map, size_t n)
 {
-    if (!sig || (!cbor_array && n > 0u)) {
+    if (!sig || (!cbor_map && n > 0u)) {
         return CNET_E_ARGS;
     }
+    sig_item items[CNET_SIG_MAX_ITEMS];
     size_t total = 0u, req = 0u;
-    if (!parse_sig_all(sig, NULL, 0u, &total, &req)) {
+    if (!parse_sig_all(sig, items, CNET_SIG_MAX_ITEMS, &total, &req)) {
         return CNET_E_ARGS;
     }
 
     cbor_r r;
-    cbor_r_init(&r, cbor_array, n);
-    size_t arr_len = 0u;
-    if (!cbor_r_array(&r, &arr_len)) {
-        return CNET_E_ARGS;
-    }
-    if (arr_len < req || arr_len > total) {
+    cbor_r_init(&r, cbor_map, n);
+    size_t np = 0u;
+    if (!cbor_r_map(&r, &np) || np > total) {
         return CNET_E_ARGS;
     }
 
-    const char *p = sig;
-    for (size_t i = 0u; i < arr_len; i++) {
-        sig_item it;
-        if (!parse_one_item(&p, &it)) {
+    uint32_t seen = 0u;
+    for (size_t i = 0u; i < np; i++) {
+        uint64_t key = 0u;
+        if (!cbor_r_uint(&r, &key) || key == 0u || key > total) {
             return CNET_E_ARGS;
         }
-        if (!check_one_arg(&r, &it)) {
+        uint32_t bit = 1u << (uint32_t)(key - 1u);
+        if ((seen & bit) != 0u) {
             return CNET_E_ARGS;
         }
-        if (*p == ',') {
-            p++;
+        seen |= bit;
+        if (!check_one_arg(&r, &items[key - 1u])) {
+            return CNET_E_ARGS;
+        }
+    }
+
+    for (size_t i = 0u; i < total; i++) {
+        if (!items[i].optional && (seen & (1u << (uint32_t)i)) == 0u) {
+            return CNET_E_ARGS;
         }
     }
 
@@ -732,28 +738,26 @@ cnet_status cnet_sig_encode_kv(const char *sig, const char *const *kv, size_t n_
         vals[match_idx] = val;
     }
 
-    size_t emit_count = 0u;
+    size_t present_count = 0u;
     for (size_t i = 0u; i < total; i++) {
         if (vals[i] != NULL) {
-            emit_count = i + 1u;
-        }
-    }
-    if (emit_count < req) {
-        return CNET_E_ARGS;
-    }
-    for (size_t i = 0u; i < emit_count; i++) {
-        if (vals[i] == NULL) {
+            present_count++;
+        } else if (!items[i].optional) {
             return CNET_E_ARGS;
         }
     }
 
     cbor_w w;
     cbor_w_init(&w, out, cap);
-    cbor_w_array(&w, emit_count);
+    cbor_w_map(&w, present_count);
     if (!cbor_w_ok(&w)) {
         return CNET_E_OVERFLOW;
     }
-    for (size_t i = 0u; i < emit_count; i++) {
+    for (size_t i = 0u; i < total; i++) {
+        if (vals[i] == NULL) {
+            continue;
+        }
+        cbor_w_uint(&w, (uint64_t)(i + 1u));
         cnet_status st = encode_kv_value(&w, &items[i], vals[i]);
         if (st != CNET_OK) {
             return st;

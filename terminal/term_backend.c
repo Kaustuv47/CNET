@@ -48,6 +48,9 @@ const char *term_resolve_socket(const char *cli_sock, char *buf, size_t cap)
         snprintf(buf, cap, "%s", env);
         return buf;
     }
+    const char *home = getenv("HOME");
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+
     static const char *const workspace_candidates[] = {
         "build/macos/run/cnetd.sock",
         "build/wp04_full/run/cnetd.sock",
@@ -60,12 +63,28 @@ const char *term_resolve_socket(const char *cli_sock, char *buf, size_t cap)
             return buf;
         }
     }
-    const char *home = getenv("HOME");
+    if (xdg && xdg[0] != '\0') {
+        snprintf(buf, cap, "%s/cnetd.sock", xdg);
+        if (access(buf, F_OK) == 0) {
+            return buf;
+        }
+    }
+    if (home && home[0] != '\0') {
+        snprintf(buf, cap, "%s/.cnet/cnetd.sock", home);
+        if (access(buf, F_OK) == 0) {
+            return buf;
+        }
+    }
+    if (access("/tmp/cnetd.sock", F_OK) == 0) {
+        snprintf(buf, cap, "/tmp/cnetd.sock");
+        return buf;
+    }
     if (home && home[0] != '\0') {
         snprintf(buf, cap, "%s/.cnet/cnetd.sock", home);
         return buf;
     }
-    return NULL;
+    snprintf(buf, cap, "/tmp/cnetd.sock");
+    return buf;
 }
 
 cnet_status term_connect(cnet_client **cli, const char *sock_path)
@@ -426,7 +445,7 @@ static cnet_status decode_evs_array(cbor_r *r, term_abil *ab)
     return CNET_OK;
 }
 
-static cnet_status decode_attrs_map(cbor_r *r, term_abil *ab)
+static cnet_status decode_attrs_map_into(cbor_r *r, term_attr *attrs, size_t *n_attrs)
 {
     size_t n = 0u;
     if (!cbor_r_map(r, &n)) {
@@ -443,8 +462,8 @@ static cnet_status decode_attrs_map(cbor_r *r, term_abil *ab)
         if (!cbor_r_item_raw(r, &raw_p, &raw_n)) {
             return CNET_E_PROTO;
         }
-        if (ab->n_attrs < TERM_MAX_ATTRS) {
-            term_attr *at = &ab->attrs[ab->n_attrs++];
+        if (*n_attrs < TERM_MAX_ATTRS) {
+            term_attr *at = &attrs[(*n_attrs)++];
             copy_tstr(kp, kn, at->key, sizeof(at->key));
             (void)cnet_cbor_diag(raw_p, raw_n, at->val, sizeof(at->val));
         }
@@ -457,10 +476,12 @@ static void fill_core_ability(term_abil *core)
     memset(core, 0, sizeof(*core));
     core->aid = 0u;
     snprintf(core->name, sizeof(core->name), "cnet.core");
-    core->ver_major = 1u;
-    core->ver_minor = 0u;
-    core->instances_spec[0] = '\0';
-    (void)cnet_inst_parse("", &core->insts);
+    core->version[0] = 1u;
+    core->version[1] = 0u;
+    core->version[2] = 0u;
+    core->version[3] = 0u;
+    snprintf(core->description, sizeof(core->description),
+             "Core node info, ping, capability list, and clock");
 
     core->ops[0].id = 1u;
     snprintf(core->ops[0].name, sizeof(core->ops[0].name), "info");
@@ -473,12 +494,32 @@ static void fill_core_ability(term_abil *core)
     core->ops[1].args_sig[0] = '\0';
     core->ops[1].ret_sig[0] = '\0';
 
-    core->ops[2].id = 4u;
-    snprintf(core->ops[2].name, sizeof(core->ops[2].name), "time");
-    core->ops[2].args_sig[0] = '\0';
-    snprintf(core->ops[2].ret_sig, sizeof(core->ops[2].ret_sig), "now_us:u64");
+    core->ops[2].id = 3u;
+    snprintf(core->ops[2].name, sizeof(core->ops[2].name), "list_abilities");
+    snprintf(core->ops[2].args_sig, sizeof(core->ops[2].args_sig), "index:u8");
+    snprintf(core->ops[2].ret_sig, sizeof(core->ops[2].ret_sig), "total:u32,desc:map");
 
-    core->n_ops = 3u;
+    core->ops[3].id = 4u;
+    snprintf(core->ops[3].name, sizeof(core->ops[3].name), "time");
+    core->ops[3].args_sig[0] = '\0';
+    snprintf(core->ops[3].ret_sig, sizeof(core->ops[3].ret_sig), "now_us:u64");
+
+    core->n_ops = 4u;
+}
+
+static cnet_status fetch_peer_list(cnet_client *cli, const char *cmd, const char *peer,
+                                   uint8_t *rbuf, size_t rcap, size_t *rlen_out)
+{
+    uint8_t pbuf[256];
+    cbor_w pw;
+    cbor_w_init(&pw, pbuf, sizeof(pbuf));
+    cbor_w_map(&pw, 1u);
+    cbor_w_cstr(&pw, "peer");
+    cbor_w_cstr(&pw, peer);
+    if (!cbor_w_ok(&pw)) {
+        return CNET_E_OVERFLOW;
+    }
+    return cnet_client_request(cli, cmd, pbuf, cbor_w_len(&pw), rbuf, rcap, rlen_out, 3000u);
 }
 
 cnet_status term_decode_abilities(const uint8_t *cbor, size_t len,
@@ -509,14 +550,18 @@ cnet_status term_decode_abilities(const uint8_t *cbor, size_t len,
         }
         term_abil ab;
         memset(&ab, 0, sizeof(ab));
-        (void)cnet_inst_parse("", &ab.insts);
 
         for (size_t j = 0u; j < mp_n; j++) {
             uint64_t k = 0u;
             if (!cbor_r_uint(&r, &k)) {
                 return CNET_E_PROTO;
             }
-            if (k == 1u) {
+            if (k == 0u) {
+                uint64_t kv = 0u;
+                if (!cbor_r_uint(&r, &kv) || kv != 1u) {
+                    return CNET_E_PROTO;
+                }
+            } else if (k == 1u) {
                 uint64_t v = 0u;
                 if (!cbor_r_uint(&r, &v) || v > 0xFFFFu) {
                     return CNET_E_PROTO;
@@ -530,24 +575,19 @@ cnet_status term_decode_abilities(const uint8_t *cbor, size_t len,
                 }
                 copy_tstr(vp, vn, ab.name, sizeof(ab.name));
             } else if (k == 3u) {
+                const uint8_t *vp = NULL;
                 size_t vn = 0u;
-                uint64_t maj = 0u, min = 0u;
-                if (!cbor_r_array(&r, &vn) || vn != 2u ||
-                    !cbor_r_uint(&r, &maj) || !cbor_r_uint(&r, &min)) {
+                if (!cbor_r_bstr(&r, &vp, &vn) || vn != CNET_ABIL_VER_LEN) {
                     return CNET_E_PROTO;
                 }
-                ab.ver_major = (uint8_t)maj;
-                ab.ver_minor = (uint8_t)min;
+                memcpy(ab.version, vp, CNET_ABIL_VER_LEN);
             } else if (k == 4u) {
-                const char *vp = NULL;
-                size_t vn = 0u;
-                if (!cbor_r_tstr(&r, &vp, &vn)) {
+                const char *dp = NULL;
+                size_t dn = 0u;
+                if (!cbor_r_tstr(&r, &dp, &dn) || dn == 0u || dn > CNET_ABIL_DESC_MAX) {
                     return CNET_E_PROTO;
                 }
-                copy_tstr(vp, vn, ab.instances_spec, sizeof(ab.instances_spec));
-                if (cnet_inst_parse(ab.instances_spec, &ab.insts) != CNET_OK) {
-                    return CNET_E_PROTO;
-                }
+                copy_tstr(dp, dn, ab.description, sizeof(ab.description));
             } else if (k == 5u) {
                 cnet_status st = decode_ops_array(&r, &ab);
                 if (st != CNET_OK) {
@@ -559,7 +599,7 @@ cnet_status term_decode_abilities(const uint8_t *cbor, size_t len,
                     return st;
                 }
             } else if (k == 7u) {
-                cnet_status st = decode_attrs_map(&r, &ab);
+                cnet_status st = decode_attrs_map_into(&r, ab.attrs, &ab.n_attrs);
                 if (st != CNET_OK) {
                     return st;
                 }
@@ -584,23 +624,12 @@ cnet_status term_fetch_abilities(cnet_client *cli, const char *peer,
     if (!cli || !peer || !out || !count_out) {
         return CNET_E_INVAL;
     }
-    uint8_t pbuf[256];
-    cbor_w pw;
-    cbor_w_init(&pw, pbuf, sizeof(pbuf));
-    cbor_w_map(&pw, 1u);
-    cbor_w_cstr(&pw, "peer");
-    cbor_w_cstr(&pw, peer);
-    if (!cbor_w_ok(&pw)) {
-        return CNET_E_OVERFLOW;
-    }
-
     uint8_t *rbuf = (uint8_t *)malloc(TERM_RPC_BUF);
     if (!rbuf) {
         return CNET_E_NOMEM;
     }
     size_t rlen = 0u;
-    cnet_status st = cnet_client_request(cli, "abilities", pbuf, cbor_w_len(&pw),
-                                         rbuf, TERM_RPC_BUF, &rlen, 3000u);
+    cnet_status st = fetch_peer_list(cli, "abilities", peer, rbuf, TERM_RPC_BUF, &rlen);
     if (st == CNET_OK) {
         st = term_decode_abilities(rbuf, rlen, out, max_out, count_out, include_core);
     }
@@ -608,19 +637,206 @@ cnet_status term_fetch_abilities(cnet_client *cli, const char *peer,
     return st;
 }
 
-size_t term_enumerate_instances(const cnet_inst_set *set, uint16_t *out, size_t max_out)
+static void insert_inst_sorted(term_inst *arr, size_t *n, size_t max_out, const term_inst *item)
 {
-    if (!set || !out || max_out == 0u) {
+    for (size_t i = 0u; i < *n; i++) {
+        if (arr[i].id == item->id) {
+            arr[i] = *item;
+            return;
+        }
+    }
+    if (*n >= max_out) {
+        return;
+    }
+    size_t pos = *n;
+    while (pos > 0u && arr[pos - 1u].id > item->id) {
+        arr[pos] = arr[pos - 1u];
+        pos--;
+    }
+    arr[pos] = *item;
+    (*n)++;
+}
+
+cnet_status term_decode_instances(const uint8_t *cbor, size_t len,
+                                  term_inst *out, size_t max_out, size_t *count_out,
+                                  bool ensure_core_inst0)
+{
+    if (!cbor || !out || !count_out) {
+        return CNET_E_INVAL;
+    }
+    *count_out = 0u;
+
+    cbor_r r;
+    cbor_r_init(&r, cbor, len);
+    size_t arr_n = 0u;
+    if (!cbor_r_array(&r, &arr_n)) {
+        return CNET_E_PROTO;
+    }
+
+    size_t stored = 0u;
+    for (size_t i = 0u; i < arr_n; i++) {
+        size_t mp_n = 0u;
+        if (!cbor_r_map(&r, &mp_n)) {
+            return CNET_E_PROTO;
+        }
+        term_inst inst;
+        memset(&inst, 0, sizeof(inst));
+        bool got_id = false;
+
+        for (size_t j = 0u; j < mp_n; j++) {
+            uint64_t k = 0u;
+            if (!cbor_r_uint(&r, &k)) {
+                return CNET_E_PROTO;
+            }
+            if (k == 0u) {
+                uint64_t kv = 0u;
+                if (!cbor_r_uint(&r, &kv) || kv != 2u) {
+                    return CNET_E_PROTO;
+                }
+            } else if (k == 1u) {
+                uint64_t v = 0u;
+                if (!cbor_r_uint(&r, &v) || v > 0xFFFFu) {
+                    return CNET_E_PROTO;
+                }
+                inst.id = (uint16_t)v;
+                got_id = true;
+            } else if (k == 2u) {
+                const char *vp = NULL;
+                size_t vn = 0u;
+                if (!cbor_r_tstr(&r, &vp, &vn)) {
+                    return CNET_E_PROTO;
+                }
+                copy_tstr(vp, vn, inst.name, sizeof(inst.name));
+            } else if (k == 3u) {
+                size_t na = 0u;
+                if (!cbor_r_array(&r, &na)) {
+                    return CNET_E_PROTO;
+                }
+                for (size_t ai = 0u; ai < na; ai++) {
+                    uint64_t aid = 0u;
+                    if (!cbor_r_uint(&r, &aid) || aid > 0xFFFFu) {
+                        return CNET_E_PROTO;
+                    }
+                    if (inst.n_aids < TERM_MAX_ABILS) {
+                        inst.aids[inst.n_aids++] = (uint16_t)aid;
+                    }
+                }
+            } else if (k == 4u) {
+                cnet_status st = decode_attrs_map_into(&r, inst.attrs, &inst.n_attrs);
+                if (st != CNET_OK) {
+                    return st;
+                }
+            } else if (!cbor_r_skip(&r)) {
+                return CNET_E_PROTO;
+            }
+        }
+
+        if (!got_id) {
+            return CNET_E_PROTO;
+        }
+        insert_inst_sorted(out, &stored, max_out, &inst);
+    }
+
+    if (!cbor_r_at_end(&r)) {
+        return CNET_E_PROTO;
+    }
+
+    if (ensure_core_inst0 && max_out > 0u) {
+        if (stored == 0u || out[0].id != 0u) {
+            term_inst inst0;
+            memset(&inst0, 0, sizeof(inst0));
+            inst0.id = 0u;
+            snprintf(inst0.name, sizeof(inst0.name), "node");
+            inst0.aids[0] = 0u;
+            inst0.n_aids = 1u;
+            if (stored == max_out) {
+                stored--;
+            }
+            insert_inst_sorted(out, &stored, max_out, &inst0);
+        } else if (!term_inst_has_aid(&out[0], 0u)) {
+            if (out[0].n_aids < TERM_MAX_ABILS) {
+                for (size_t k = out[0].n_aids; k > 0u; k--) {
+                    out[0].aids[k] = out[0].aids[k - 1u];
+                }
+                out[0].aids[0] = 0u;
+                out[0].n_aids++;
+            }
+        }
+    }
+
+    *count_out = stored;
+    return CNET_OK;
+}
+
+cnet_status term_fetch_instances(cnet_client *cli, const char *peer,
+                                 term_inst *out, size_t max_out, size_t *count_out,
+                                 bool ensure_core_inst0)
+{
+    if (!cli || !peer || !out || !count_out) {
+        return CNET_E_INVAL;
+    }
+    uint8_t *rbuf = (uint8_t *)malloc(TERM_RPC_BUF);
+    if (!rbuf) {
+        return CNET_E_NOMEM;
+    }
+    size_t rlen = 0u;
+    cnet_status st = fetch_peer_list(cli, "instances", peer, rbuf, TERM_RPC_BUF, &rlen);
+    if (st == CNET_OK) {
+        st = term_decode_instances(rbuf, rlen, out, max_out, count_out, ensure_core_inst0);
+    }
+    free(rbuf);
+    return st;
+}
+
+const term_abil *term_find_abil_by_aid(const term_abil *abils, size_t n_abils, uint16_t aid)
+{
+    if (!abils) {
+        return NULL;
+    }
+    for (size_t i = 0u; i < n_abils; i++) {
+        if (abils[i].aid == aid) {
+            return &abils[i];
+        }
+    }
+    return NULL;
+}
+
+const term_inst *term_find_inst_by_id(const term_inst *insts, size_t n_insts, uint16_t id)
+{
+    if (!insts) {
+        return NULL;
+    }
+    for (size_t i = 0u; i < n_insts; i++) {
+        if (insts[i].id == id) {
+            return &insts[i];
+        }
+    }
+    return NULL;
+}
+
+bool term_inst_has_aid(const term_inst *inst, uint16_t aid)
+{
+    if (!inst) {
+        return false;
+    }
+    for (size_t i = 0u; i < inst->n_aids; i++) {
+        if (inst->aids[i] == aid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t term_instances_for_ability(const term_inst *insts, size_t n_insts, uint16_t aid,
+                                    uint16_t *out, size_t max_out)
+{
+    if (!insts || !out || max_out == 0u) {
         return 0u;
     }
-    if (set->singleton) {
-        out[0] = 0u;
-        return 1u;
-    }
     size_t cnt = 0u;
-    for (uint8_t i = 0u; i < set->n && cnt < max_out; i++) {
-        for (uint32_t v = set->r[i].lo; v <= set->r[i].hi && cnt < max_out; v++) {
-            out[cnt++] = (uint16_t)v;
+    for (size_t i = 0u; i < n_insts && cnt < max_out; i++) {
+        if (term_inst_has_aid(&insts[i], aid)) {
+            out[cnt++] = insts[i].id;
         }
     }
     return cnt;
@@ -723,7 +939,7 @@ cnet_status term_parse_sig_params(const char *sig, term_sig_param *out, size_t m
 }
 
 cnet_status term_call_op(cnet_client *cli, const char *peer, const char *ability, uint16_t inst,
-                         const char *op, const char *const *kv, size_t n_kv, uint32_t deadline_ms,
+                         const char *op, const char *const *kv, size_t n_kv, uint32_t op_timeout_ms,
                          cnet_status *op_status_out, char *diag_out, size_t diag_cap)
 {
     if (!cli || !peer || !ability || !op) {
@@ -739,7 +955,7 @@ cnet_status term_call_op(cnet_client *cli, const char *peer, const char *ability
     }
     size_t rlen = 0u;
     cnet_status st = cnet_client_call(cli, peer, ability, inst, op, kv, n_kv,
-                                      deadline_ms, rbuf, TERM_RPC_BUF, &rlen);
+                                      op_timeout_ms, rbuf, TERM_RPC_BUF, &rlen);
     if (op_status_out) {
         *op_status_out = st;
     }
@@ -750,59 +966,53 @@ cnet_status term_call_op(cnet_client *cli, const char *peer, const char *ability
     return CNET_OK;
 }
 
-static bool is_safe_probe_op(const char *abil_name, const term_op *op)
+static bool is_safe_probe_op(const term_op *op)
 {
-    if (!abil_name || !op || op->args_sig[0] != '\0' || op->ret_sig[0] == '\0') {
+    if (!op || op->args_sig[0] != '\0' || op->ret_sig[0] == '\0') {
         return false;
     }
-    if (strcmp(abil_name, "cnet.wifi") == 0) {
-        return (strcmp(op->name, "status") == 0 || strcmp(op->name, "rssi") == 0);
+    static const char *const k_safe_ops[] = {
+        "read", "get", "status", "info", "state", "value", "measure"
+    };
+    for (size_t i = 0u; i < sizeof(k_safe_ops) / sizeof(k_safe_ops[0]); i++) {
+        if (strcmp(op->name, k_safe_ops[i]) == 0) {
+            return true;
+        }
     }
-    if (strcmp(abil_name, "cnet.core") == 0) {
-        return (strcmp(op->name, "info") == 0);
-    }
-    if (strcmp(abil_name, "cnet.gpio") == 0) {
-        return (strcmp(op->name, "read") == 0);
-    }
-    return (strcmp(op->name, "read") == 0 || strcmp(op->name, "get") == 0 || strcmp(op->name, "status") == 0);
+    return false;
 }
 
 void term_probe_live_values(cnet_client *cli, const char *peer,
                             const term_abil *abils, size_t n_abils,
+                            const term_inst *insts, size_t n_insts,
                             term_live_val *vals, size_t max_vals, size_t *n_vals)
 {
     if (!vals || !n_vals) {
         return;
     }
     *n_vals = 0u;
-    if (!cli || !peer || !abils) {
+    if (!cli || !peer || !abils || !insts) {
         return;
     }
 
-    for (size_t i = 0u; i < n_abils && *n_vals < max_vals; i++) {
-        const term_abil *ab = &abils[i];
-        uint16_t insts[16];
-        size_t n_insts = term_enumerate_instances(&ab->insts, insts, 16u);
-        if (n_insts == 0u) {
-            continue;
-        }
-        size_t probe_cap = (strcmp(ab->name, "cnet.gpio") == 0) ? 16u : 4u;
-        if (n_insts > probe_cap) {
-            n_insts = probe_cap;
-        }
-
-        for (size_t j = 0u; j < ab->n_ops && *n_vals < max_vals; j++) {
-            const term_op *op = &ab->ops[j];
-            if (!is_safe_probe_op(ab->name, op)) {
+    for (size_t ii = 0u; ii < n_insts && *n_vals < max_vals; ii++) {
+        const term_inst *inst = &insts[ii];
+        for (size_t ai = 0u; ai < inst->n_aids && *n_vals < max_vals; ai++) {
+            const term_abil *ab = term_find_abil_by_aid(abils, n_abils, inst->aids[ai]);
+            if (!ab) {
                 continue;
             }
-            for (size_t k = 0u; k < n_insts && *n_vals < max_vals; k++) {
+            for (size_t j = 0u; j < ab->n_ops && *n_vals < max_vals; j++) {
+                const term_op *op = &ab->ops[j];
+                if (!is_safe_probe_op(op)) {
+                    continue;
+                }
                 term_live_val lv;
                 memset(&lv, 0, sizeof(lv));
                 snprintf(lv.ability, sizeof(lv.ability), "%s", ab->name);
-                lv.inst = insts[k];
+                lv.inst = inst->id;
                 snprintf(lv.op, sizeof(lv.op), "%s", op->name);
-                cnet_status trans = term_call_op(cli, peer, ab->name, insts[k], op->name,
+                cnet_status trans = term_call_op(cli, peer, ab->name, inst->id, op->name,
                                                  NULL, 0u, 1500u, &lv.status,
                                                  lv.value, sizeof(lv.value));
                 lv.valid = (trans == CNET_OK && lv.status == CNET_OK);
@@ -817,33 +1027,71 @@ void term_probe_live_values(cnet_client *cli, const char *peer,
 
 const char *term_normalize_ability(const char *s, char *buf, size_t cap)
 {
-    if (!s || strchr(s, '.') != NULL) {
+    if (!s || s[0] == '\0' || strchr(s, '.') != NULL) {
         return s;
     }
-    if (strcmp(s, "core") == 0 || strcmp(s, "gpio") == 0 ||
-        strcmp(s, "wifi") == 0 || strcmp(s, "fs") == 0 ||
-        strcmp(s, "bluetooth") == 0) {
-        snprintf(buf, cap, "cnet.%s", s);
-        return buf;
-    }
-    return s;
+    snprintf(buf, cap, "cnet.%s", s);
+    return buf;
 }
 
-bool term_parse_abil_inst(const char *arg, char *abil_out, size_t abil_cap,
-                          uint16_t *inst_out, bool *has_inst_out)
+bool term_resolve_ability_name(const term_abil *abils, size_t n_abils,
+                               const char *tok, char *out, size_t cap)
 {
-    if (!arg || !abil_out || abil_cap == 0u || !inst_out) {
+    if (!tok || tok[0] == '\0' || !out || cap == 0u) {
+        return false;
+    }
+    if (abils && n_abils > 0u) {
+        for (size_t i = 0u; i < n_abils; i++) {
+            if (strcmp(abils[i].name, tok) == 0) {
+                snprintf(out, cap, "%s", abils[i].name);
+                return true;
+            }
+        }
+        if (strchr(tok, '.') == NULL) {
+            char def_name[CNET_ABIL_NAME_MAX + 1];
+            snprintf(def_name, sizeof(def_name), "cnet.%s", tok);
+            for (size_t i = 0u; i < n_abils; i++) {
+                if (strcmp(abils[i].name, def_name) == 0) {
+                    snprintf(out, cap, "%s", abils[i].name);
+                    return true;
+                }
+            }
+            size_t tlen = strlen(tok);
+            size_t matches = 0u;
+            const char *matched = NULL;
+            for (size_t i = 0u; i < n_abils; i++) {
+                const char *dot = strrchr(abils[i].name, '.');
+                if (dot && strlen(dot + 1) == tlen && strcmp(dot + 1, tok) == 0) {
+                    matched = abils[i].name;
+                    matches++;
+                }
+            }
+            if (matches == 1u && matched) {
+                snprintf(out, cap, "%s", matched);
+                return true;
+            }
+        }
+    }
+    char norm[64];
+    const char *n = term_normalize_ability(tok, norm, sizeof(norm));
+    snprintf(out, cap, "%s", n);
+    return false;
+}
+
+static bool split_abil_inst_raw(const char *arg, char *raw_abil, size_t raw_cap,
+                                uint16_t *inst_out, bool *has_inst_out)
+{
+    if (!arg || !raw_abil || raw_cap == 0u || !inst_out) {
         return false;
     }
     const char *slash = strchr(arg, '/');
-    char tmp[64];
     if (slash) {
         size_t al = (size_t)(slash - arg);
-        if (al == 0u || al >= sizeof(tmp)) {
+        if (al == 0u || al >= raw_cap) {
             return false;
         }
-        memcpy(tmp, arg, al);
-        tmp[al] = '\0';
+        memcpy(raw_abil, arg, al);
+        raw_abil[al] = '\0';
         char *ep = NULL;
         unsigned long iv = strtoul(slash + 1, &ep, 10);
         if (slash[1] == '\0' || (ep && *ep != '\0') || iv > 0xFFFFul) {
@@ -854,17 +1102,39 @@ bool term_parse_abil_inst(const char *arg, char *abil_out, size_t abil_cap,
             *has_inst_out = true;
         }
     } else {
-        if (strlen(arg) >= sizeof(tmp)) {
+        if (strlen(arg) >= raw_cap) {
             return false;
         }
-        snprintf(tmp, sizeof(tmp), "%s", arg);
+        snprintf(raw_abil, raw_cap, "%s", arg);
         *inst_out = 0u;
         if (has_inst_out) {
             *has_inst_out = false;
         }
     }
+    return true;
+}
+
+bool term_parse_abil_inst(const char *arg, char *abil_out, size_t abil_cap,
+                          uint16_t *inst_out, bool *has_inst_out)
+{
+    char tmp[64];
+    if (!abil_out || abil_cap == 0u || !split_abil_inst_raw(arg, tmp, sizeof(tmp), inst_out, has_inst_out)) {
+        return false;
+    }
     char norm[64];
     const char *n = term_normalize_ability(tmp, norm, sizeof(norm));
     snprintf(abil_out, abil_cap, "%s", n);
+    return true;
+}
+
+bool term_parse_abil_inst_for(const term_abil *abils, size_t n_abils, const char *arg,
+                              char *abil_out, size_t abil_cap,
+                              uint16_t *inst_out, bool *has_inst_out)
+{
+    char tmp[64];
+    if (!abil_out || abil_cap == 0u || !split_abil_inst_raw(arg, tmp, sizeof(tmp), inst_out, has_inst_out)) {
+        return false;
+    }
+    (void)term_resolve_ability_name(abils, n_abils, tmp, abil_out, abil_cap);
     return true;
 }

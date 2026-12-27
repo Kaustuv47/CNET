@@ -10,7 +10,7 @@ static const cnet_op s_wifi_ops[] = {
 };
 
 static const cnet_ability s_wifi_ability = {
-    "cnet.wifi", 1u, 0u, "", s_wifi_ops, 3u, NULL, 0u, NULL, 0u
+    "cnet.wifi", {1u, 0u, 0u, 0u}, "ESP32 Wi-Fi scan, connection status, and RSSI", s_wifi_ops, 3u, NULL, 0u, NULL, 0u
 };
 
 #ifndef CNET_PROFILE_FULL
@@ -120,7 +120,15 @@ static cnet_status wifi_plugin_init(cnet_ctx *ctx, const cnet_host *host, void *
 
     const char *ab_en = host->cfg_get(ctx, "wifi.ability");
     if (!ab_en || strcmp(ab_en, "0") != 0) {
+        cnet_instance_def idef = {0u, "node", NULL, 0u};
+        cnet_inst_h *inst0 = NULL;
         st = host->ability_register(ctx, &s_wifi_ability, ps, &ps->abil);
+        if (st == CNET_OK) {
+            st = host->instance_register(ctx, &idef, &inst0);
+        }
+        if (st == CNET_OK) {
+            st = host->instance_bind(ctx, inst0, ps->abil);
+        }
         if (st != CNET_OK) {
             goto fail;
         }
