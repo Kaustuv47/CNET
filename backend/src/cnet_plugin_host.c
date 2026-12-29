@@ -16,6 +16,50 @@ enum {
     PLUG_PENDING = 6
 };
 
+static void slot_range_for_kind(uint8_t kind, size_t *start_out, size_t *end_out)
+{
+    if (kind == CNET_PLUGIN_KIND_COM) {
+        *start_out = 0u;
+        *end_out = CNET_MAX_COM_PLUGINS;
+    } else {
+        *start_out = CNET_MAX_COM_PLUGINS;
+        *end_out = CNET_MAX_PLUGINS;
+    }
+}
+
+static size_t find_free_slot_for_kind(const cnet_core *c, uint8_t kind)
+{
+    size_t start = 0u, end = 0u;
+    slot_range_for_kind(kind, &start, &end);
+    for (size_t i = start; i < end; i++) {
+        if (c->plugins[i].lifecycle == PLUG_FREE) {
+            return i;
+        }
+    }
+    return CNET_MAX_PLUGINS;
+}
+
+static const cnet_host *host_for_kind(const cnet_core *c, uint8_t kind)
+{
+    return (kind == CNET_PLUGIN_KIND_COM) ? &c->host_com : &c->host_app;
+}
+
+static const char *kind_label(uint8_t kind)
+{
+    return (kind == CNET_PLUGIN_KIND_COM) ? "com" : "app";
+}
+
+static bool plugin_has_link(const cnet_core *c, uint8_t plugin_idx)
+{
+    for (size_t i = 0u; i < CNET_MAX_LINKS; i++) {
+        const struct cnet_link *l = &c->links[i];
+        if (l->ops && l->plugin_idx == plugin_idx) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void unregister_plugin_abilities(cnet_core *c, uint8_t plugin_idx)
 {
     cnet_abil_unregister_plugin(&c->abil, plugin_idx);
@@ -94,7 +138,7 @@ static bool plugin_name_exists(const cnet_core *c, const char *name)
     return false;
 }
 
-static bool validate_plugin_desc(const cnet_plugin *p)
+static bool validate_plugin_desc(const cnet_plugin *p, uint8_t expected_kind)
 {
     if (!p) {
         return false;
@@ -105,47 +149,49 @@ static bool validate_plugin_desc(const cnet_plugin *p)
     if (p->struct_size < offsetof(cnet_plugin, on_peer_lost)) {
         return false;
     }
+    if (p->kind != expected_kind) {
+        return false;
+    }
     if (!p->name || p->name[0] == '\0' || !p->init) {
         return false;
     }
     return true;
 }
 
-cnet_status cnet_plugins_load_static(cnet_core *c)
+static void load_static_group(cnet_core *c, const cnet_plugin *const *table, uint8_t expected_kind)
 {
-    if (!c || !c->cfg.static_plugins) {
-        return CNET_OK;
+    if (!table) {
+        return;
     }
 
     uint8_t new_slots[CNET_MAX_PLUGINS];
     size_t n_new = 0u;
+    const cnet_host *host = host_for_kind(c, expected_kind);
 
-    for (size_t k = 0u; c->cfg.static_plugins[k] != NULL; k++) {
-        const cnet_plugin *p = c->cfg.static_plugins[k];
-        if (!validate_plugin_desc(p)) {
-            CNET_LOGE("plug", "static plugin #%zu rejected: invalid ABI/descriptor", k);
+    for (size_t k = 0u; table[k] != NULL; k++) {
+        const cnet_plugin *p = table[k];
+        if (!validate_plugin_desc(p, expected_kind)) {
+            CNET_LOGE("plug", "static %s plugin #%zu rejected: invalid ABI/kind/descriptor",
+                      kind_label(expected_kind), k);
             continue;
         }
         if (plugin_name_exists(c, p->name)) {
-            CNET_LOGW("plug", "static plugin %s rejected: duplicate name", p->name);
+            CNET_LOGW("plug", "static %s plugin %s rejected: duplicate name",
+                      kind_label(expected_kind), p->name);
             continue;
         }
 
-        size_t slot_idx = CNET_MAX_PLUGINS;
-        for (size_t i = 0u; i < CNET_MAX_PLUGINS; i++) {
-            if (c->plugins[i].lifecycle == PLUG_FREE) {
-                slot_idx = i;
-                break;
-            }
-        }
+        size_t slot_idx = find_free_slot_for_kind(c, expected_kind);
         if (slot_idx == CNET_MAX_PLUGINS) {
-            CNET_LOGE("plug", "static plugin %s skipped: plugin table full", p->name);
+            CNET_LOGE("plug", "static %s plugin %s skipped: %s plugin slots full",
+                      kind_label(expected_kind), p->name, kind_label(expected_kind));
             break;
         }
 
         cnet_plugin_slot *slot = &c->plugins[slot_idx];
         memset(slot, 0, sizeof(*slot));
         slot->def = p;
+        slot->kind = expected_kind;
         slot->lifecycle = PLUG_LOADED;
 
         cnet_ctx *ctx = (cnet_ctx *)calloc(1u, sizeof(*ctx));
@@ -161,11 +207,25 @@ cnet_status cnet_plugins_load_static(cnet_core *c)
             c->n_plugins = (uint8_t)(slot_idx + 1u);
         }
 
-        cnet_status st = p->init(ctx, &c->host, &slot->state);
+        cnet_status st = p->init(ctx, host, &slot->state);
         if (st != CNET_OK) {
-            CNET_LOGE("plug", "plugin %s init failed: %s", p->name, cnet_status_str(st));
+            CNET_LOGE("plug", "%s plugin %s init failed: %s",
+                      kind_label(expected_kind), p->name, cnet_status_str(st));
             unregister_plugin_abilities(c, (uint8_t)slot_idx);
             close_plugin_links(c, (uint8_t)slot_idx);
+            slot->lifecycle = PLUG_FAILED;
+            free(slot->ctx);
+            slot->ctx = NULL;
+            continue;
+        }
+        if (expected_kind == CNET_PLUGIN_KIND_COM && !plugin_has_link(c, (uint8_t)slot_idx)) {
+            CNET_LOGE("plug", "com plugin %s rejected: did not register any link", p->name);
+            unregister_plugin_abilities(c, (uint8_t)slot_idx);
+            close_plugin_links(c, (uint8_t)slot_idx);
+            if (p->stop) {
+                p->stop(slot->state);
+            }
+            slot->state = NULL;
             slot->lifecycle = PLUG_FAILED;
             free(slot->ctx);
             slot->ctx = NULL;
@@ -185,7 +245,8 @@ cnet_status cnet_plugins_load_static(cnet_core *c)
         if (slot->def->start) {
             cnet_status st = slot->def->start(slot->state);
             if (st != CNET_OK) {
-                CNET_LOGE("plug", "plugin %s start failed: %s", slot->def->name, cnet_status_str(st));
+                CNET_LOGE("plug", "%s plugin %s start failed: %s",
+                          kind_label(expected_kind), slot->def->name, cnet_status_str(st));
                 unregister_plugin_abilities(c, idx);
                 close_plugin_links(c, idx);
                 if (slot->def->stop) {
@@ -200,13 +261,22 @@ cnet_status cnet_plugins_load_static(cnet_core *c)
         }
         slot->lifecycle = PLUG_RUNNING;
     }
+}
 
+cnet_status cnet_plugins_load_static(cnet_core *c)
+{
+    if (!c) {
+        return CNET_OK;
+    }
+    /* Always load com plugins before app plugins into reserved slots. */
+    load_static_group(c, c->cfg.static_com_plugins, CNET_PLUGIN_KIND_COM);
+    load_static_group(c, c->cfg.static_app_plugins, CNET_PLUGIN_KIND_APP);
     return CNET_OK;
 }
 
 #ifdef CNET_PROFILE_FULL
 typedef struct scanned_file {
-    char     path[128];
+    char     path[160];
     uint64_t mtime_s;
     bool     handled;
     bool     load_now;
@@ -256,67 +326,65 @@ static void scan_dir_cb(const char *path, uint64_t mtime_s, void *user)
     f->mtime_s = mtime_s;
 }
 
-static size_t find_free_slot(const cnet_core *c)
+static void mark_failed_dynamic(cnet_core *c, uint8_t kind, const char *path, uint64_t mtime_s)
 {
-    for (size_t i = 0u; i < CNET_MAX_PLUGINS; i++) {
-        if (c->plugins[i].lifecycle == PLUG_FREE) {
-            return i;
-        }
-    }
-    return CNET_MAX_PLUGINS;
-}
-
-static void mark_failed_dynamic(cnet_core *c, const char *path, uint64_t mtime_s)
-{
-    size_t idx = find_free_slot(c);
+    size_t idx = find_free_slot_for_kind(c, kind);
     if (idx < CNET_MAX_PLUGINS) {
         cnet_plugin_slot *slot = &c->plugins[idx];
         memset(slot, 0, sizeof(*slot));
         slot->lifecycle = PLUG_FAILED;
+        slot->kind = kind;
         slot->mtime_s = mtime_s;
         snprintf(slot->path, sizeof(slot->path), "%s", path);
     }
 }
 
-static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s)
+static void load_dynamic_plugin(cnet_core *c, uint8_t expected_kind, const char *path, uint64_t mtime_s)
 {
-    size_t slot_idx = find_free_slot(c);
+    size_t slot_idx = find_free_slot_for_kind(c, expected_kind);
     if (slot_idx == CNET_MAX_PLUGINS) {
-        CNET_LOGE("plug", "dynamic plugin %s skipped: plugin table full", path);
+        CNET_LOGE("plug", "dynamic %s plugin %s skipped: %s plugin slots full",
+                  kind_label(expected_kind), path, kind_label(expected_kind));
         return;
     }
 
     void *dl = cnet_pal_dl_open(path);
     if (!dl) {
         CNET_LOGE("plug", "dlopen failed for %s", path);
-        mark_failed_dynamic(c, path, mtime_s);
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
         return;
     }
 
+    /* Layer 1: resolve ONLY the directory-specific entry symbol before init() runs. */
+    const char *entry_sym = (expected_kind == CNET_PLUGIN_KIND_COM)
+        ? CNET_COM_PLUGIN_ENTRY_SYMBOL
+        : CNET_APP_PLUGIN_ENTRY_SYMBOL;
     typedef const cnet_plugin *(*entry_fn_t)(void);
     entry_fn_t entry = NULL;
-    void *sym = cnet_pal_dl_sym(dl, CNET_PLUGIN_ENTRY_SYMBOL);
+    void *sym = cnet_pal_dl_sym(dl, entry_sym);
     if (sym) {
         memcpy(&entry, &sym, sizeof(entry));
     }
     const cnet_plugin *p = entry ? entry() : NULL;
-    if (!validate_plugin_desc(p)) {
-        CNET_LOGE("plug", "dynamic plugin %s rejected: invalid ABI/entry", path);
+    if (!validate_plugin_desc(p, expected_kind)) {
+        CNET_LOGE("plug", "dynamic %s plugin %s rejected: missing '%s' or invalid ABI/kind",
+                  kind_label(expected_kind), path, entry_sym);
         cnet_pal_dl_close(dl);
-        mark_failed_dynamic(c, path, mtime_s);
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
         return;
     }
     if (plugin_name_exists(c, p->name)) {
-        CNET_LOGW("plug", "dynamic plugin %s (%s) rejected: duplicate name", path, p->name);
+        CNET_LOGW("plug", "dynamic %s plugin %s (%s) rejected: duplicate name",
+                  kind_label(expected_kind), path, p->name);
         cnet_pal_dl_close(dl);
-        mark_failed_dynamic(c, path, mtime_s);
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
         return;
     }
 
     cnet_ctx *ctx = (cnet_ctx *)calloc(1u, sizeof(*ctx));
     if (!ctx) {
         cnet_pal_dl_close(dl);
-        mark_failed_dynamic(c, path, mtime_s);
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
         return;
     }
 
@@ -325,6 +393,7 @@ static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s
     slot->def = p;
     slot->dl_handle = dl;
     slot->ctx = ctx;
+    slot->kind = expected_kind;
     slot->mtime_s = mtime_s;
     slot->lifecycle = PLUG_LOADED;
     snprintf(slot->path, sizeof(slot->path), "%s", path);
@@ -335,15 +404,31 @@ static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s
         c->n_plugins = (uint8_t)(slot_idx + 1u);
     }
 
-    cnet_status st = p->init(ctx, &c->host, &slot->state);
+    const cnet_host *host = host_for_kind(c, expected_kind);
+    cnet_status st = p->init(ctx, host, &slot->state);
     if (st != CNET_OK) {
-        CNET_LOGE("plug", "dynamic plugin %s init failed: %s", p->name, cnet_status_str(st));
+        CNET_LOGE("plug", "dynamic %s plugin %s init failed: %s",
+                  kind_label(expected_kind), p->name, cnet_status_str(st));
         unregister_plugin_abilities(c, (uint8_t)slot_idx);
         close_plugin_links(c, (uint8_t)slot_idx);
         cnet_pal_dl_close(dl);
         free(ctx);
         memset(slot, 0, sizeof(*slot));
-        mark_failed_dynamic(c, path, mtime_s);
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
+        return;
+    }
+    /* Layer 3: every com plugin must register at least one transport link. */
+    if (expected_kind == CNET_PLUGIN_KIND_COM && !plugin_has_link(c, (uint8_t)slot_idx)) {
+        CNET_LOGE("plug", "dynamic com plugin %s rejected: did not register any link", p->name);
+        unregister_plugin_abilities(c, (uint8_t)slot_idx);
+        close_plugin_links(c, (uint8_t)slot_idx);
+        if (p->stop) {
+            p->stop(slot->state);
+        }
+        cnet_pal_dl_close(dl);
+        free(ctx);
+        memset(slot, 0, sizeof(*slot));
+        mark_failed_dynamic(c, expected_kind, path, mtime_s);
         return;
     }
 
@@ -351,7 +436,8 @@ static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s
     if (p->start) {
         st = p->start(slot->state);
         if (st != CNET_OK) {
-            CNET_LOGE("plug", "dynamic plugin %s start failed: %s", p->name, cnet_status_str(st));
+            CNET_LOGE("plug", "dynamic %s plugin %s start failed: %s",
+                      kind_label(expected_kind), p->name, cnet_status_str(st));
             unregister_plugin_abilities(c, (uint8_t)slot_idx);
             close_plugin_links(c, (uint8_t)slot_idx);
             if (p->stop) {
@@ -360,7 +446,7 @@ static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s
             cnet_pal_dl_close(dl);
             free(ctx);
             memset(slot, 0, sizeof(*slot));
-            mark_failed_dynamic(c, path, mtime_s);
+            mark_failed_dynamic(c, expected_kind, path, mtime_s);
             return;
         }
     }
@@ -375,32 +461,25 @@ static void load_dynamic_plugin(cnet_core *c, const char *path, uint64_t mtime_s
             }
         }
     }
-    CNET_LOGI("plug", "loaded dynamic plugin %s v%s from %s",
-              p->name, p->version ? p->version : "?", path);
+    CNET_LOGI("plug", "loaded dynamic %s plugin %s v%s from %s",
+              kind_label(expected_kind), p->name, p->version ? p->version : "?", path);
 }
-#endif
 
-cnet_status cnet_plugins_scan_dir(cnet_core *c)
+static cnet_status scan_subdir(cnet_core *c, const char *dir_path, uint8_t kind)
 {
-#ifndef CNET_PROFILE_FULL
-    (void)c;
-    return CNET_OK;
-#else
-    if (!c || !c->cfg.plugin_dir || c->cfg.plugin_dir[0] == '\0') {
-        return CNET_OK;
-    }
-
     scan_list list;
     memset(&list, 0, sizeof(list));
-    cnet_status sst = cnet_pal_dir_scan(c->cfg.plugin_dir, scan_dir_cb, &list);
+    cnet_status sst = cnet_pal_dir_scan(dir_path, scan_dir_cb, &list);
     if (sst != CNET_OK && sst != CNET_E_NOENT) {
         return sst;
     }
 
-    /* Check existing dynamic plugin slots against current directory listing */
-    for (size_t i = 0u; i < CNET_MAX_PLUGINS; i++) {
+    size_t start = 0u, end = 0u;
+    slot_range_for_kind(kind, &start, &end);
+
+    for (size_t i = start; i < end; i++) {
         cnet_plugin_slot *slot = &c->plugins[i];
-        if (slot->path[0] == '\0' || slot->lifecycle == PLUG_FREE) {
+        if (slot->path[0] == '\0' || slot->lifecycle == PLUG_FREE || slot->kind != kind) {
             continue;
         }
         size_t match = list.count;
@@ -426,10 +505,8 @@ cnet_status cnet_plugins_scan_dir(cnet_core *c)
 
         if (slot->lifecycle == PLUG_RUNNING || slot->lifecycle == PLUG_INIT || slot->lifecycle == PLUG_FAILED) {
             if (match == list.count) {
-                /* File disappeared */
                 unload_slot(c, i);
             } else if (list.items[match].mtime_s != slot->mtime_s) {
-                /* File replaced / modified */
                 unload_slot(c, i);
                 list.items[match].load_now = true;
             } else {
@@ -438,7 +515,6 @@ cnet_status cnet_plugins_scan_dir(cnet_core *c)
         }
     }
 
-    /* Load stable / boot plugins or stage new runtime files as pending */
     bool boot_scan = !c->abil.frozen;
     for (size_t j = 0u; j < list.count; j++) {
         scanned_file *f = &list.items[j];
@@ -446,13 +522,14 @@ cnet_status cnet_plugins_scan_dir(cnet_core *c)
             continue;
         }
         if (boot_scan || f->load_now) {
-            load_dynamic_plugin(c, f->path, f->mtime_s);
+            load_dynamic_plugin(c, kind, f->path, f->mtime_s);
         } else {
-            size_t slot_idx = find_free_slot(c);
+            size_t slot_idx = find_free_slot_for_kind(c, kind);
             if (slot_idx < CNET_MAX_PLUGINS) {
                 cnet_plugin_slot *slot = &c->plugins[slot_idx];
                 memset(slot, 0, sizeof(*slot));
                 slot->lifecycle = PLUG_PENDING;
+                slot->kind = kind;
                 slot->mtime_s = f->mtime_s;
                 snprintf(slot->path, sizeof(slot->path), "%s", f->path);
             }
@@ -460,6 +537,34 @@ cnet_status cnet_plugins_scan_dir(cnet_core *c)
     }
 
     return CNET_OK;
+}
+#endif
+
+cnet_status cnet_plugins_scan_dir(cnet_core *c)
+{
+#ifndef CNET_PROFILE_FULL
+    (void)c;
+    return CNET_OK;
+#else
+    if (!c || !c->cfg.plugin_dir || c->cfg.plugin_dir[0] == '\0') {
+        return CNET_OK;
+    }
+
+    char sub[192];
+    int n = snprintf(sub, sizeof(sub), "%s/com", c->cfg.plugin_dir);
+    if (n <= 0 || (size_t)n >= sizeof(sub)) {
+        return CNET_E_INVAL;
+    }
+    /* Scan com/ strictly before app/; never scan the root plugin_dir. */
+    cnet_status st_com = scan_subdir(c, sub, CNET_PLUGIN_KIND_COM);
+
+    n = snprintf(sub, sizeof(sub), "%s/app", c->cfg.plugin_dir);
+    if (n <= 0 || (size_t)n >= sizeof(sub)) {
+        return CNET_E_INVAL;
+    }
+    cnet_status st_app = scan_subdir(c, sub, CNET_PLUGIN_KIND_APP);
+
+    return (st_com != CNET_OK) ? st_com : st_app;
 #endif
 }
 
@@ -468,6 +573,7 @@ void cnet_plugins_stop_all(cnet_core *c)
     if (!c) {
         return;
     }
+    /* Reverse order stops app plugins [CNET_MAX_COM_PLUGINS..end) before com plugins [0..CNET_MAX_COM_PLUGINS). */
     for (int i = (int)CNET_MAX_PLUGINS - 1; i >= 0; i--) {
         cnet_plugin_slot *slot = &c->plugins[i];
         if (slot->lifecycle == PLUG_RUNNING || slot->lifecycle == PLUG_INIT) {

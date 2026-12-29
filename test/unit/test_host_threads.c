@@ -40,20 +40,20 @@ static cnet_status p_init(cnet_ctx *ctx, const cnet_host *host, void **st)
 
 static void test_run_stop_and_host_from_second_thread(void)
 {
-    static const cnet_plugin p = {CNET_ABI_VERSION, sizeof(cnet_plugin), "tplug", "1.0", p_init, NULL, NULL, NULL};
+    static const cnet_plugin p = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "tplug", "1.0", p_init, NULL, NULL, NULL};
     const cnet_plugin *tbl[] = {&p, NULL};
 
     s_pctx = NULL;
     cnet_core core;
     cnet_config cfg = {0};
     cfg.auth_mode = CNET_AUTH_NONE;
-    cfg.static_plugins = tbl;
+    cfg.static_app_plugins = tbl;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
     TEST_ASSERT_NOT_NULL(s_pctx);
 
-    stop_ctx sc = {&core, &core.host, s_pctx, 0};
+    stop_ctx sc = {&core, &core.host_app, s_pctx, 0};
     cnet_task *th = NULL;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_pal_task_create("stopper", second_thread_fn, &sc, 65536u, 0, &th));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_run(&core));

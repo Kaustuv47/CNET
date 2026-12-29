@@ -14,14 +14,18 @@
 #ifndef CNET_TESTFIX_MODULE_PATH
 #  error "CNET_TESTFIX_MODULE_PATH must be defined"
 #endif
+#ifndef CNET_WIFI_MODULE_PATH
+#  error "CNET_WIFI_MODULE_PATH must be defined"
+#endif
 
 static char s_datadir[128];
 static char s_plugdir[128];
+static char s_comdir[160];
+static char s_appdir[160];
 
-static const char *plug_ext(void)
+static const char *plug_ext(const char *path)
 {
-    const char *p = CNET_TESTFIX_MODULE_PATH;
-    const char *dot = strrchr(p, '.');
+    const char *dot = strrchr(path, '.');
     return dot ? dot : ".so";
 }
 
@@ -74,10 +78,14 @@ void setUp(void)
     int pid = (int)getpid();
     snprintf(s_datadir, sizeof(s_datadir), "/tmp/cnet_dyn_data_%d", pid);
     snprintf(s_plugdir, sizeof(s_plugdir), "/tmp/cnet_dyn_plug_%d", pid);
+    snprintf(s_comdir, sizeof(s_comdir), "%s/com", s_plugdir);
+    snprintf(s_appdir, sizeof(s_appdir), "%s/app", s_plugdir);
     char cmd[320];
     snprintf(cmd, sizeof(cmd), "rm -rf %s %s", s_datadir, s_plugdir);
     (void)system(cmd);
     TEST_ASSERT_EQUAL_INT(0, mkdir(s_plugdir, 0700));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(s_comdir, 0700));
+    TEST_ASSERT_EQUAL_INT(0, mkdir(s_appdir, 0700));
     setenv("CNET_DATA_DIR", s_datadir, 1);
 }
 
@@ -93,6 +101,9 @@ static const char *cfg_esp_fn(void *u, const char *k)
     (void)u;
     if (strcmp(k, "testfix.set") == 0) {
         return "esp32";
+    }
+    if (strcmp(k, "wifi.port") == 0 || strcmp(k, "wifi.mdns") == 0) {
+        return "0";
     }
     return NULL;
 }
@@ -144,9 +155,9 @@ static void advance_and_pump(cnet_core *a, cnet_core *b, sim_link_pair *pair, ui
 static void test_dyn_load_at_start_and_duplicate_reject(void)
 {
     char p1[256], pdup[256], pbad[256];
-    snprintf(p1, sizeof(p1), "%s/cnet_testfix%s", s_plugdir, plug_ext());
-    snprintf(pdup, sizeof(pdup), "%s/cnet_testfix_dup%s", s_plugdir, plug_ext());
-    snprintf(pbad, sizeof(pbad), "%s/ignored_plugin%s", s_plugdir, plug_ext());
+    snprintf(p1, sizeof(p1), "%s/cnet_testfix%s", s_appdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
+    snprintf(pdup, sizeof(pdup), "%s/cnet_testfix_dup%s", s_appdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
+    snprintf(pbad, sizeof(pbad), "%s/ignored_plugin%s", s_appdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
 
     time_t base_t = 1700000000;
     TEST_ASSERT_TRUE(copy_plugin_file(CNET_TESTFIX_MODULE_PATH, p1, base_t));
@@ -169,7 +180,7 @@ static void test_dyn_load_at_start_and_duplicate_reject(void)
     ca.auth_mode = CNET_AUTH_PSK;
     memset(ca.psk, 0x22, 32u);
     ca.psk_len = 32u;
-    ca.static_plugins = ta;
+    ca.static_com_plugins = ta;
 
     strcpy(cb.name, "node-b");
     cb.node_id[7] = 2u;
@@ -179,7 +190,7 @@ static void test_dyn_load_at_start_and_duplicate_reject(void)
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
     cb.plugin_dir = s_plugdir;
-    cb.static_plugins = tb;
+    cb.static_com_plugins = tb;
     cb.cfg_get = cfg_esp_fn;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
@@ -225,7 +236,7 @@ static void test_dyn_drop_reload_delete_update_and_partial(void)
     ca.auth_mode = CNET_AUTH_PSK;
     memset(ca.psk, 0x33, 32u);
     ca.psk_len = 32u;
-    ca.static_plugins = ta;
+    ca.static_com_plugins = ta;
 
     strcpy(cb.name, "node-b");
     cb.node_id[7] = 2u;
@@ -235,7 +246,7 @@ static void test_dyn_drop_reload_delete_update_and_partial(void)
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
     cb.plugin_dir = s_plugdir;
-    cb.static_plugins = tb;
+    cb.static_com_plugins = tb;
     cb.cfg_get = cfg_esp_fn;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
@@ -252,7 +263,7 @@ static void test_dyn_drop_reload_delete_update_and_partial(void)
 
     /* 1) Partial file: mtime changes between scan 1 and scan 2 -> still not loaded */
     char p1[256];
-    snprintf(p1, sizeof(p1), "%s/cnet_testfix%s", s_plugdir, plug_ext());
+    snprintf(p1, sizeof(p1), "%s/cnet_testfix%s", s_appdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
     time_t t0 = 1700001000;
     TEST_ASSERT_TRUE(copy_plugin_file(CNET_TESTFIX_MODULE_PATH, p1, t0));
     advance_and_pump(&a, &b, &pair, 2100u); /* scan 1 sees t0 -> pending */
@@ -324,10 +335,54 @@ static void test_dyn_drop_reload_delete_update_and_partial(void)
     cnet_core_deinit(&b);
 }
 
+static void test_dyn_com_app_dir_isolation(void)
+{
+    char app_in_com[256], com_in_app[256], app_in_root[256], ok_wifi_com[256];
+    snprintf(app_in_com, sizeof(app_in_com), "%s/cnet_testfix%s", s_comdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
+    snprintf(com_in_app, sizeof(com_in_app), "%s/cnet_wifi%s", s_appdir, plug_ext(CNET_WIFI_MODULE_PATH));
+    snprintf(app_in_root, sizeof(app_in_root), "%s/cnet_testfix%s", s_plugdir, plug_ext(CNET_TESTFIX_MODULE_PATH));
+    time_t t0 = 1700002000;
+
+    TEST_ASSERT_TRUE(copy_plugin_file(CNET_TESTFIX_MODULE_PATH, app_in_com, t0));
+    TEST_ASSERT_TRUE(copy_plugin_file(CNET_WIFI_MODULE_PATH, com_in_app, t0));
+    TEST_ASSERT_TRUE(copy_plugin_file(CNET_TESTFIX_MODULE_PATH, app_in_root, t0));
+
+    cnet_core c;
+    cnet_config cfg = {0};
+    strcpy(cfg.name, "iso-node");
+    cfg.node_id[7] = 7u;
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.plugin_dir = s_plugdir;
+    cfg.cfg_get = cfg_esp_fn;
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&c, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&c));
+
+    /* None of the misplaced/root modules may be loaded */
+    TEST_ASSERT_NULL(cnet_abil_by_name(&c.abil, "cnet.gpio"));
+    TEST_ASSERT_NULL(cnet_abil_by_name(&c.abil, "cnet.wifi"));
+    TEST_ASSERT_EQUAL_UINT8(0u, c.n_links);
+    cnet_core_deinit(&c);
+
+    /* Placing com module cnet_wifi in com/ succeeds and registers both its link and cnet.wifi */
+    TEST_ASSERT_EQUAL_INT(0, unlink(app_in_com));
+    TEST_ASSERT_EQUAL_INT(0, unlink(com_in_app));
+    snprintf(ok_wifi_com, sizeof(ok_wifi_com), "%s/cnet_wifi%s", s_comdir, plug_ext(CNET_WIFI_MODULE_PATH));
+    TEST_ASSERT_TRUE(copy_plugin_file(CNET_WIFI_MODULE_PATH, ok_wifi_com, t0));
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&c, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&c));
+    TEST_ASSERT_NOT_NULL(cnet_abil_by_name(&c.abil, "cnet.wifi"));
+    TEST_ASSERT_TRUE(c.n_links >= 1u);
+    TEST_ASSERT_TRUE(c.plugins[0].def != NULL && strcmp(c.plugins[0].def->name, "wifi") == 0);
+    cnet_core_deinit(&c);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_dyn_load_at_start_and_duplicate_reject);
     RUN_TEST(test_dyn_drop_reload_delete_update_and_partial);
+    RUN_TEST(test_dyn_com_app_dir_isolation);
     return UNITY_END();
 }

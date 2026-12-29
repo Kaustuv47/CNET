@@ -630,6 +630,7 @@ static void serial_plugin_stop(void *state)
 static const cnet_plugin s_esp_serial_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_COM,
     "serial",
     "1.0.0",
     serial_plugin_init,
@@ -638,4 +639,4 @@ static const cnet_plugin s_esp_serial_plugin = {
     NULL
 };
 
-CNET_PLUGIN(serial, s_esp_serial_plugin)
+CNET_COM_PLUGIN(serial, s_esp_serial_plugin)

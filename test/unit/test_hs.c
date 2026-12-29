@@ -112,7 +112,8 @@ static void test_psk_transcript_byte_exact(void)
     const char *all_star[] = {"*"};
     cnet_export_rule rule = {NULL, all_star, 1};
 
-    const cnet_plugin *tbl_a[] = {sim_link_plugin_a(&pair), cnet_plugin_entry_testfix(), NULL};
+    const cnet_plugin *tbl_a[] = {sim_link_plugin_a(&pair), NULL};
+    const cnet_plugin *tbl_app_a[] = {cnet_app_plugin_entry_testfix(), NULL};
     cnet_core a;
     cnet_config ca = {0};
     strcpy(ca.name, "mac-dev");
@@ -125,12 +126,14 @@ static void test_psk_transcript_byte_exact(void)
     ca.profile = CNET_PROFILE_ID_FULL;
     ca.export_rules = &rule;
     ca.n_export_rules = 1;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
+    ca.static_app_plugins = tbl_app_a;
     ca.cfg_get = cfg_mac_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
 
-    const cnet_plugin *tbl_b[] = {sim_link_plugin_b(&pair), cnet_plugin_entry_testfix(), NULL};
+    const cnet_plugin *tbl_b[] = {sim_link_plugin_b(&pair), NULL};
+    const cnet_plugin *tbl_app_b[] = {cnet_app_plugin_entry_testfix(), NULL};
     cnet_core b;
     cnet_config cb = {0};
     strcpy(cb.name, "esp32-a1b2");
@@ -143,7 +146,8 @@ static void test_psk_transcript_byte_exact(void)
     cb.profile = CNET_PROFILE_ID_LITE;
     cb.export_rules = &rule;
     cb.n_export_rules = 1;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
+    cb.static_app_plugins = tbl_app_b;
     cb.cfg_get = cfg_esp_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
     b.next_sid = 3u;
@@ -191,14 +195,18 @@ static void setup_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     sim_link_pair_init(pair);
     static const char *all_star[] = {"*"};
     static cnet_export_rule rule = {NULL, all_star, 1};
-    static const cnet_plugin *tbl_a[3];
-    static const cnet_plugin *tbl_b[3];
+    static const cnet_plugin *tbl_a[2];
+    static const cnet_plugin *tbl_b[2];
+    static const cnet_plugin *tbl_app_a[2];
+    static const cnet_plugin *tbl_app_b[2];
     tbl_a[0] = sim_link_plugin_a(pair);
-    tbl_a[1] = cnet_plugin_entry_testfix();
-    tbl_a[2] = NULL;
+    tbl_a[1] = NULL;
+    tbl_app_a[0] = cnet_app_plugin_entry_testfix();
+    tbl_app_a[1] = NULL;
     tbl_b[0] = sim_link_plugin_b(pair);
-    tbl_b[1] = cnet_plugin_entry_testfix();
-    tbl_b[2] = NULL;
+    tbl_b[1] = NULL;
+    tbl_app_b[0] = cnet_app_plugin_entry_testfix();
+    tbl_app_b[1] = NULL;
 
     cnet_config ca = {0};
     strcpy(ca.name, "node-a");
@@ -214,7 +222,8 @@ static void setup_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     ca.export_rules = &rule;
     ca.n_export_rules = 1;
     ca.dev_export_all = true;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
+    ca.static_app_plugins = tbl_app_a;
     ca.cfg_get = cfg_mac_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(a));
@@ -233,7 +242,8 @@ static void setup_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     cb.export_rules = &rule;
     cb.n_export_rules = 1;
     cb.dev_export_all = true;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
+    cb.static_app_plugins = tbl_app_b;
     cb.cfg_get = cfg_esp_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(b, &cb));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(b));

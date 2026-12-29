@@ -337,6 +337,7 @@ static void disp_plug_stop(void *state)
 static const cnet_plugin s_disp_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_APP,
     "disp_test",
     "1.0.0",
     disp_plug_init,
@@ -416,7 +417,8 @@ static void test_call_reply_golden_transcript_exact(void)
     static const char *all_star[] = {"*"};
     static cnet_export_rule rule = {NULL, all_star, 1u};
 
-    const cnet_plugin *tbl_a[] = {sim_link_plugin_a(&pair), cnet_plugin_entry_testfix(), NULL};
+    const cnet_plugin *tbl_a[] = {sim_link_plugin_a(&pair), NULL};
+    const cnet_plugin *tbl_app_a[] = {cnet_app_plugin_entry_testfix(), NULL};
     cnet_core a;
     cnet_config ca = {0};
     strcpy(ca.name, "mac-dev");
@@ -429,12 +431,14 @@ static void test_call_reply_golden_transcript_exact(void)
     ca.profile = CNET_PROFILE_ID_FULL;
     ca.export_rules = &rule;
     ca.n_export_rules = 1u;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
+    ca.static_app_plugins = tbl_app_a;
     ca.cfg_get = cfg_mac_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
 
-    const cnet_plugin *tbl_b[] = {sim_link_plugin_b(&pair), cnet_plugin_entry_testfix(), NULL};
+    const cnet_plugin *tbl_b[] = {sim_link_plugin_b(&pair), NULL};
+    const cnet_plugin *tbl_app_b[] = {cnet_app_plugin_entry_testfix(), NULL};
     cnet_core b;
     cnet_config cb = {0};
     strcpy(cb.name, "esp32-a1b2");
@@ -447,7 +451,8 @@ static void test_call_reply_golden_transcript_exact(void)
     cb.profile = CNET_PROFILE_ID_LITE;
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
+    cb.static_app_plugins = tbl_app_b;
     cb.cfg_get = cfg_esp_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
     b.next_sid = 3u;
@@ -497,15 +502,19 @@ static void setup_disp_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     sim_link_pair_init(pair);
     static const char *all_star[] = {"*"};
     static cnet_export_rule all_rule = {NULL, all_star, 1u};
-    static const cnet_plugin *tbl_a[3];
-    static const cnet_plugin *tbl_b[4];
+    static const cnet_plugin *tbl_a[2];
+    static const cnet_plugin *tbl_b[2];
+    static const cnet_plugin *tbl_app_a[2];
+    static const cnet_plugin *tbl_app_b[3];
     tbl_a[0] = sim_link_plugin_a(pair);
-    tbl_a[1] = cnet_plugin_entry_testfix();
-    tbl_a[2] = NULL;
+    tbl_a[1] = NULL;
+    tbl_app_a[0] = cnet_app_plugin_entry_testfix();
+    tbl_app_a[1] = NULL;
     tbl_b[0] = sim_link_plugin_b(pair);
-    tbl_b[1] = &s_disp_plugin;
-    tbl_b[2] = cnet_plugin_entry_testfix();
-    tbl_b[3] = NULL;
+    tbl_b[1] = NULL;
+    tbl_app_b[0] = &s_disp_plugin;
+    tbl_app_b[1] = cnet_app_plugin_entry_testfix();
+    tbl_app_b[2] = NULL;
 
     uint8_t psk[32];
     memset(psk, 0x77, sizeof(psk));
@@ -518,7 +527,8 @@ static void setup_disp_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     ca.psk_len = 32u;
     ca.export_rules = &all_rule;
     ca.n_export_rules = 1u;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
+    ca.static_app_plugins = tbl_app_a;
     ca.cfg_get = cfg_mac_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(a));
@@ -531,7 +541,8 @@ static void setup_disp_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     cb.psk_len = 32u;
     cb.export_rules = b_rules ? b_rules : &all_rule;
     cb.n_export_rules = b_rules ? n_b_rules : 1u;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
+    cb.static_app_plugins = tbl_app_b;
     cb.cfg_get = cfg_esp_fn;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(b, &cb));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(b));
@@ -1050,24 +1061,30 @@ static void test_events_and_sim_scenarios(void)
     /* S2: NONE mode without dev_export_all exports ZERO non-core abilities */
     {
         sim_link_pair_init(&pair);
-        static const cnet_plugin *ta[3];
-        static const cnet_plugin *tb[3];
+        static const cnet_plugin *ta[2];
+        static const cnet_plugin *tb[2];
+        static const cnet_plugin *taa[2];
+        static const cnet_plugin *tba[2];
         ta[0] = sim_link_plugin_a(&pair);
-        ta[1] = cnet_plugin_entry_testfix();
-        ta[2] = NULL;
+        ta[1] = NULL;
+        taa[0] = cnet_app_plugin_entry_testfix();
+        taa[1] = NULL;
         tb[0] = sim_link_plugin_b(&pair);
-        tb[1] = cnet_plugin_entry_testfix();
-        tb[2] = NULL;
+        tb[1] = NULL;
+        tba[0] = cnet_app_plugin_entry_testfix();
+        tba[1] = NULL;
         cnet_config ca = {0}, cb = {0};
         strcpy(ca.name, "u1");
         ca.node_id[7] = 1u;
         ca.auth_mode = CNET_AUTH_NONE;
-        ca.static_plugins = ta;
+        ca.static_com_plugins = ta;
+        ca.static_app_plugins = taa;
         ca.cfg_get = cfg_mac_fn;
         strcpy(cb.name, "u2");
         cb.node_id[7] = 2u;
         cb.auth_mode = CNET_AUTH_NONE;
-        cb.static_plugins = tb;
+        cb.static_com_plugins = tb;
+        cb.static_app_plugins = tba;
         cb.cfg_get = cfg_esp_fn;
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
         TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));
@@ -1135,14 +1152,15 @@ static cnet_status hetero_plug_init(cnet_ctx *ctx, const cnet_host *host, void *
 static void test_heterogeneous_instance_dispatch(void)
 {
     static const cnet_plugin p_het = {
-        CNET_ABI_VERSION, sizeof(cnet_plugin), "het", "1.0", hetero_plug_init, NULL, NULL, NULL
+        CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "het", "1.0", hetero_plug_init, NULL, NULL, NULL
     };
     sim_link_pair pair;
     sim_link_pair_init(&pair);
     static const char *all_star[] = {"*"};
     static cnet_export_rule rule = {NULL, all_star, 1u};
     const cnet_plugin *ta[] = {sim_link_plugin_a(&pair), NULL};
-    const cnet_plugin *tb[] = {sim_link_plugin_b(&pair), &p_het, NULL};
+    const cnet_plugin *tb[] = {sim_link_plugin_b(&pair), NULL};
+    const cnet_plugin *tba[] = {&p_het, NULL};
 
     cnet_core a, b;
     cnet_config ca = {0}, cb = {0};
@@ -1151,7 +1169,7 @@ static void test_heterogeneous_instance_dispatch(void)
     ca.auth_mode = CNET_AUTH_PSK;
     memset(ca.psk, 0x66, 32u);
     ca.psk_len = 32u;
-    ca.static_plugins = ta;
+    ca.static_com_plugins = ta;
 
     strcpy(cb.name, "server");
     cb.node_id[7] = 11u;
@@ -1160,7 +1178,8 @@ static void test_heterogeneous_instance_dispatch(void)
     cb.psk_len = 32u;
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
-    cb.static_plugins = tb;
+    cb.static_com_plugins = tb;
+    cb.static_app_plugins = tba;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&a));

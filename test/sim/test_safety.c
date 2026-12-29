@@ -10,8 +10,8 @@
 #include <string.h>
 #include <unistd.h>
 
-extern const cnet_plugin *cnet_plugin_entry_gpio(void);
-extern const cnet_plugin *cnet_plugin_entry_bluetooth(void);
+extern const cnet_plugin *cnet_app_plugin_entry_gpio(void);
+extern const cnet_plugin *cnet_com_plugin_entry_bluetooth(void);
 
 static char s_tmpdir[128];
 
@@ -146,9 +146,11 @@ static void init_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     plugs_a[1] = NULL;
 
     plugs_b[0] = sim_link_plugin_b(pair);
-    plugs_b[1] = cnet_plugin_entry_gpio();
-    plugs_b[2] = cnet_plugin_entry_bluetooth();
-    plugs_b[3] = NULL;
+    plugs_b[1] = cnet_com_plugin_entry_bluetooth();
+    plugs_b[2] = NULL;
+    static const cnet_plugin *plugs_b_app[2];
+    plugs_b_app[0] = cnet_app_plugin_entry_gpio();
+    plugs_b_app[1] = NULL;
 
     cnet_config ca;
     memset(&ca, 0, sizeof(ca));
@@ -159,7 +161,7 @@ static void init_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     ca.psk_len = sizeof(psk);
     ca.export_rules = &rule_a;
     ca.n_export_rules = 1u;
-    ca.static_plugins = plugs_a;
+    ca.static_com_plugins = plugs_a;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(a));
 
@@ -172,7 +174,8 @@ static void init_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair,
     cb.psk_len = sizeof(psk);
     cb.export_rules = &rule_b;
     cb.n_export_rules = 1u;
-    cb.static_plugins = plugs_b;
+    cb.static_com_plugins = plugs_b;
+    cb.static_app_plugins = plugs_b_app;
     cb.cfg_get = gpio_cfg_fn;
     cb.cfg_user = (void *)(uintptr_t)gcfg;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(b, &cb));
@@ -334,9 +337,9 @@ static void test_gpio_ops_watch_and_bluetooth_stub(void)
     strcpy(cbad.name, "bad-gpio");
     memset(cbad.node_id, 0x33, CNET_NODE_ID_LEN);
     cbad.auth_mode = CNET_AUTH_NONE;
-    const cnet_plugin *bad_plugs[] = {cnet_plugin_entry_gpio(), NULL};
+    const cnet_plugin *bad_plugs[] = {cnet_app_plugin_entry_gpio(), NULL};
     gpio_cfg_ctx bad_gcfg = {"10-2", "0"};
-    cbad.static_plugins = bad_plugs;
+    cbad.static_app_plugins = bad_plugs;
     cbad.cfg_get = gpio_cfg_fn;
     cbad.cfg_user = &bad_gcfg;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&s_b, &cbad));

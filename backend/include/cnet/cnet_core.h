@@ -32,8 +32,9 @@ typedef struct cnet_config {
     uint16_t max_frame;                          /* advertised in HELLO; 0 => CNET_MAX_FRAME; 128..CNET_MAX_FRAME */
     bool     profile_set;                        /* tests/simulation only: override advertised profile */
     uint8_t  profile;                            /* CNET_PROFILE_ID_* when profile_set */
-    const char *plugin_dir;                      /* FULL: folder scanned for cnet_*.dylib|so|dll; NULL = none */
-    const cnet_plugin *const *static_plugins;    /* NULL-terminated table (generated); may be NULL */
+    const char *plugin_dir;                      /* FULL: root folder containing com/ and app/ subdirs; NULL = none */
+    const cnet_plugin *const *static_com_plugins; /* NULL-terminated com plugin table (loaded first into reserved slots) */
+    const cnet_plugin *const *static_app_plugins; /* NULL-terminated app plugin table */
     const char *(*cfg_get)(void *user, const char *key);   /* plugin settings */
     void       *cfg_user;
 } cnet_config;
@@ -44,8 +45,9 @@ typedef struct cnet_plugin_slot {
     void              *state;
     void              *dl_handle;
     cnet_ctx          *ctx;
-    char               path[128];
+    char               path[160];
     uint64_t           mtime_s;
+    uint8_t            kind;
     uint8_t            lifecycle;
 } cnet_plugin_slot;
 
@@ -130,7 +132,8 @@ struct cnet_core {
     cnet_timer        timers[CNET_MAX_TIMERS];
     uint32_t          next_timer_id;
     cnet_queue       *queue;
-    cnet_host         host;
+    cnet_host         host_com;
+    cnet_host         host_app;
     cnet_event_cb     ev_cb;
     void             *ev_user;
     uint16_t          next_sid;

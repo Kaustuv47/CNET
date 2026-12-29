@@ -15,7 +15,7 @@
 /* ---------- protocol constants (do not change without a version bump) ---------- */
 #define CNET_PROTO_VERSION     5
 #define CNET_WIRE_VERSION      2
-#define CNET_ABI_VERSION       5
+#define CNET_ABI_VERSION       6
 
 #define CNET_NODE_ID_LEN       8
 #define CNET_NONCE_LEN         16
@@ -46,7 +46,8 @@
 #define CNET_AUTH_NONE         0x01u   /* HELLO auth_modes bitmap and AUTH mode value */
 #define CNET_AUTH_PSK          0x02u
 
-#define CNET_PLUGIN_ENTRY_SYMBOL "cnet_plugin_entry"
+#define CNET_COM_PLUGIN_ENTRY_SYMBOL "cnet_com_plugin_entry"
+#define CNET_APP_PLUGIN_ENTRY_SYMBOL "cnet_app_plugin_entry"
 
 /* ---------- timing defaults ---------- */
 #ifndef CNET_HANDSHAKE_TIMEOUT_MS
@@ -112,6 +113,9 @@
 #  endif
 #  ifndef CNET_MAX_PLUGINS
 #    define CNET_MAX_PLUGINS           8
+#  endif
+#  ifndef CNET_MAX_COM_PLUGINS
+#    define CNET_MAX_COM_PLUGINS       4
 #  endif
 #  ifndef CNET_MAX_LINKS
 #    define CNET_MAX_LINKS             16
@@ -181,6 +185,9 @@
 #  ifndef CNET_MAX_PLUGINS
 #    define CNET_MAX_PLUGINS           32
 #  endif
+#  ifndef CNET_MAX_COM_PLUGINS
+#    define CNET_MAX_COM_PLUGINS       8
+#  endif
 #  ifndef CNET_MAX_LINKS
 #    define CNET_MAX_LINKS             64
 #  endif
@@ -229,6 +236,7 @@
 
 _Static_assert(CNET_MAX_LOCAL_ABILITIES <= 32, "export masks are uint32_t");
 _Static_assert(CNET_MAX_PLUGINS <= 32, "instance owner masks are uint32_t");
+_Static_assert(CNET_MAX_COM_PLUGINS > 0 && CNET_MAX_COM_PLUGINS < CNET_MAX_PLUGINS, "reserved com plugin slots invalid");
 _Static_assert(CNET_MAX_LINKS <= 64, "link bitmasks are uint64_t");
 _Static_assert(CNET_MAX_PAYLOAD > 128 && CNET_MAX_PAYLOAD <= 65535, "payload length is a u16");
 _Static_assert(CNET_SESSION_MS > CNET_HOLD_MS, "session_ms must exceed hold_ms");

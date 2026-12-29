@@ -309,10 +309,10 @@ if(CNET_PROFILE STREQUAL "FULL")
             Threads::Threads
         )
         add_custom_command(TARGET cnet_plugin_bluetooth POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/run/plugins"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/run/plugins/com"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:cnet_plugin_bluetooth>"
-                "${CMAKE_BINARY_DIR}/run/plugins/$<TARGET_FILE_NAME:cnet_plugin_bluetooth>"
+                "${CMAKE_BINARY_DIR}/run/plugins/com/$<TARGET_FILE_NAME:cnet_plugin_bluetooth>"
         )
     endif()
 
@@ -424,9 +424,10 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     target_link_libraries(cnet_test_dispatch PRIVATE cnet_plugin_testfix_static)
     if(CNET_PROFILE STREQUAL "FULL")
         cnet_add_sim_test(dyn_plugin test/unit/test_dyn_plugin.c)
-        add_dependencies(cnet_test_dyn_plugin cnet_plugin_testfix)
+        add_dependencies(cnet_test_dyn_plugin cnet_plugin_testfix cnet_plugin_wifi)
         target_compile_definitions(cnet_test_dyn_plugin PRIVATE
             CNET_TESTFIX_MODULE_PATH="$<TARGET_FILE:cnet_plugin_testfix>"
+            CNET_WIFI_MODULE_PATH="$<TARGET_FILE:cnet_plugin_wifi>"
         )
     endif()
     cnet_add_unit_test(wifi test/unit/test_wifi.c)

@@ -305,10 +305,10 @@ static cnet_status mp_init_b1(cnet_ctx *ctx, const cnet_host *h, void **s) { (vo
 static cnet_status mp_init_a2(cnet_ctx *ctx, const cnet_host *h, void **s) { (void)s; return sim_link_register(s_mp_eps[2], ctx, h); }
 static cnet_status mp_init_b2(cnet_ctx *ctx, const cnet_host *h, void **s) { (void)s; return sim_link_register(s_mp_eps[3], ctx, h); }
 
-static const cnet_plugin s_p_a1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "mp-a1", "1.0", mp_init_a1, NULL, NULL, NULL};
-static const cnet_plugin s_p_b1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "mp-b1", "1.0", mp_init_b1, NULL, NULL, NULL};
-static const cnet_plugin s_p_a2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "mp-a2", "1.0", mp_init_a2, NULL, NULL, NULL};
-static const cnet_plugin s_p_b2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "mp-b2", "1.0", mp_init_b2, NULL, NULL, NULL};
+static const cnet_plugin s_p_a1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "mp-a1", "1.0", mp_init_a1, NULL, NULL, NULL};
+static const cnet_plugin s_p_b1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "mp-b1", "1.0", mp_init_b1, NULL, NULL, NULL};
+static const cnet_plugin s_p_a2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "mp-a2", "1.0", mp_init_a2, NULL, NULL, NULL};
+static const cnet_plugin s_p_b2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "mp-b2", "1.0", mp_init_b2, NULL, NULL, NULL};
 
 static void test_dual_link_path_bind_and_failover(void)
 {
@@ -353,7 +353,7 @@ static void test_dual_link_path_bind_and_failover(void)
     ca.psk_len = sizeof(psk);
     ca.export_rules = &rule;
     ca.n_export_rules = 1;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
 
     strcpy(cb.name, "node-b");
     cb.node_id[7] = 2u;
@@ -362,7 +362,7 @@ static void test_dual_link_path_bind_and_failover(void)
     cb.psk_len = sizeof(psk);
     cb.export_rules = &rule;
     cb.n_export_rules = 1;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));
@@ -458,9 +458,9 @@ static void test_path_bind_bad_mac_and_cached_ok_resend(void)
     cnet_core a, b;
     cnet_config ca = {0}, cb = {0};
     strcpy(ca.name, "node-a"); ca.node_id[7] = 1u; ca.auth_mode = CNET_AUTH_PSK;
-    memcpy(ca.psk, psk, 32); ca.psk_len = 32; ca.export_rules = &rule; ca.n_export_rules = 1; ca.static_plugins = tbl_a;
+    memcpy(ca.psk, psk, 32); ca.psk_len = 32; ca.export_rules = &rule; ca.n_export_rules = 1; ca.static_com_plugins = tbl_a;
     strcpy(cb.name, "node-b"); cb.node_id[7] = 2u; cb.auth_mode = CNET_AUTH_PSK;
-    memcpy(cb.psk, psk, 32); cb.psk_len = 32; cb.export_rules = &rule; cb.n_export_rules = 1; cb.static_plugins = tbl_b;
+    memcpy(cb.psk, psk, 32); cb.psk_len = 32; cb.export_rules = &rule; cb.n_export_rules = 1; cb.static_com_plugins = tbl_b;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&a, &ca));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&b, &cb));

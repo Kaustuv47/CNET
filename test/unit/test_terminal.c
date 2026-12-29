@@ -376,10 +376,13 @@ static void test_term_live_discover_and_change_value(void)
 
     TEST_ASSERT_EQUAL_INT(0, mkdir(plug_a, 0700));
     TEST_ASSERT_EQUAL_INT(0, mkdir(plug_b, 0700));
+    char plug_b_app[280];
+    snprintf(plug_b_app, sizeof(plug_b_app), "%s/app", plug_b);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(plug_b_app, 0700));
 
     const char *ext = strrchr(CNET_GPIO_MODULE_PATH, '.');
-    char dst_plug[256];
-    snprintf(dst_plug, sizeof(dst_plug), "%s/cnet_gpio%s", plug_b, ext ? ext : ".so");
+    char dst_plug[320];
+    snprintf(dst_plug, sizeof(dst_plug), "%s/cnet_gpio%s", plug_b_app, ext ? ext : ".so");
     TEST_ASSERT_TRUE(copy_file(CNET_GPIO_MODULE_PATH, dst_plug));
 
     FILE *fa = fopen(cfg_a, "w");

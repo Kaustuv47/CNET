@@ -464,6 +464,7 @@ static void gpio_on_peer_lost(void *state, uint16_t session, const char *peer_na
 static const cnet_plugin s_gpio_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_APP,
     "gpio",
     "1.0.0",
     gpio_init,
@@ -472,4 +473,4 @@ static const cnet_plugin s_gpio_plugin = {
     gpio_on_peer_lost
 };
 
-CNET_PLUGIN(gpio, s_gpio_plugin)
+CNET_APP_PLUGIN(gpio, s_gpio_plugin)

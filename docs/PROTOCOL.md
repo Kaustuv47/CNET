@@ -599,7 +599,8 @@ Create `devices/<your_device>/backend/` and `devices/<your_device>/plugins/` (mi
    - Read arguments sequentially via `cnet_arg_u8/u32/str/...` or optional `cnet_arg_*_opt(...)` (or `cnet_arg_seek(args, arg_id)`), and return values via `cnet_reply_*`.
    - Mark state-changing ops with `CNET_OPF_MUTATING`, slow/I/O ops with `CNET_OPF_BLOCKING`, and event-starting ops with `CNET_OPF_STREAMS`.
    - Implement `on_peer_lost(state, session, peer_name)` to safely revert actuators/outputs owned by a disconnected peer (`last_writer == session`) back to safe defaults.
-   - End plugin with `CNET_PLUGIN(<name>, s_desc)` (static entry on LITE, `dlsym("cnet_plugin_entry")` on FULL).
+   - End `com` plugins (links, plus optional `cnet.<plugin_name>` control ability) with `CNET_COM_PLUGIN(<name>, s_desc)` (`kind = CNET_PLUGIN_KIND_COM`, `dlsym("cnet_com_plugin_entry")` in `plugins/com/`).
+   - End `app` plugins (abilities only; `link_register()` returns `CNET_E_PERM`) with `CNET_APP_PLUGIN(<name>, s_desc)` (`kind = CNET_PLUGIN_KIND_APP`, `dlsym("cnet_app_plugin_entry")` in `plugins/app/`).
 
 ### Option B: Implementing a Standalone Peer in Any Language (Python, Rust, Go, TypeScript, etc.)
 Follow this checklist to interoperate cleanly with `cnetd` and ESP32 peers:

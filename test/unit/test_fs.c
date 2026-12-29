@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-extern const cnet_plugin *cnet_plugin_entry_fs(void);
+extern const cnet_plugin *cnet_app_plugin_entry_fs(void);
 
 static char s_root0[128];
 static char s_root1[128];
@@ -117,7 +117,8 @@ static void setup_fs_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair, bool 
     static cnet_export_rule ro_rule = {"client", ro_ents, 1u};
 
     const cnet_plugin *ta[] = {sim_link_plugin_a(pair), NULL};
-    const cnet_plugin *tb[] = {sim_link_plugin_b(pair), cnet_plugin_entry_fs(), NULL};
+    const cnet_plugin *tb[] = {sim_link_plugin_b(pair), NULL};
+    const cnet_plugin *tb_app[] = {cnet_app_plugin_entry_fs(), NULL};
 
     uint8_t psk[32];
     memset(psk, 0x99, 32u);
@@ -129,7 +130,7 @@ static void setup_fs_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair, bool 
     memcpy(ca.psk, psk, 32u);
     ca.psk_len = 32u;
     ca.max_frame = mf_a;
-    ca.static_plugins = ta;
+    ca.static_com_plugins = ta;
 
     strcpy(cb.name, "server");
     cb.node_id[7] = 2u;
@@ -138,7 +139,8 @@ static void setup_fs_pair(cnet_core *a, cnet_core *b, sim_link_pair *pair, bool 
     cb.psk_len = 32u;
     cb.export_rules = read_only ? &ro_rule : &rw_rule;
     cb.n_export_rules = 1u;
-    cb.static_plugins = tb;
+    cb.static_com_plugins = tb;
+    cb.static_app_plugins = tb_app;
     cb.cfg_get = fs_cfg_get;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(a, &ca));

@@ -14,8 +14,8 @@
 #include <string.h>
 #include <unistd.h>
 
-extern const cnet_plugin *cnet_plugin_entry_wifi(void);
-extern const cnet_plugin *cnet_plugin_entry_serial(void);
+extern const cnet_plugin *cnet_com_plugin_entry_wifi(void);
+extern const cnet_plugin *cnet_com_plugin_entry_serial(void);
 
 static int g_sig_pipe[2] = {-1, -1};
 
@@ -94,11 +94,12 @@ int main(int argc, char **argv)
         setenv("CNET_DATA_DIR", pcfg.data_dir, 1);
     }
 
-    static const cnet_plugin *static_tbl[3];
-    static_tbl[0] = cnet_plugin_entry_wifi();
-    static_tbl[1] = cnet_plugin_entry_serial();
-    static_tbl[2] = NULL;
-    pcfg.core_cfg.static_plugins = static_tbl;
+    static const cnet_plugin *static_com_tbl[3];
+    static_com_tbl[0] = cnet_com_plugin_entry_wifi();
+    static_com_tbl[1] = cnet_com_plugin_entry_serial();
+    static_com_tbl[2] = NULL;
+    pcfg.core_cfg.static_com_plugins = static_com_tbl;
+    pcfg.core_cfg.static_app_plugins = NULL;
 
     cnet_core core;
     st = cnet_core_init(&core, &pcfg.core_cfg);

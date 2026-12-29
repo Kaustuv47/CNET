@@ -349,6 +349,7 @@ static cnet_status sim_p_init_b(cnet_ctx *ctx, const cnet_host *host, void **sta
 static const cnet_plugin s_sim_plugin_a = {
     .abi = CNET_ABI_VERSION,
     .struct_size = sizeof(cnet_plugin),
+    .kind = CNET_PLUGIN_KIND_COM,
     .name = "sim-link-a",
     .version = "0.1.0",
     .init = sim_p_init_a,
@@ -360,6 +361,7 @@ static const cnet_plugin s_sim_plugin_a = {
 static const cnet_plugin s_sim_plugin_b = {
     .abi = CNET_ABI_VERSION,
     .struct_size = sizeof(cnet_plugin),
+    .kind = CNET_PLUGIN_KIND_COM,
     .name = "sim-link-b",
     .version = "0.1.0",
     .init = sim_p_init_b,

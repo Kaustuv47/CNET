@@ -706,6 +706,7 @@ static void fs_stop(void *state)
 static const cnet_plugin s_fs_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_APP,
     "fs",
     "1.0.0",
     fs_init,
@@ -714,6 +715,6 @@ static const cnet_plugin s_fs_plugin = {
     NULL
 };
 
-CNET_PLUGIN(fs, s_fs_plugin)
+CNET_APP_PLUGIN(fs, s_fs_plugin)
 
 #endif /* CNET_PROFILE_FULL */

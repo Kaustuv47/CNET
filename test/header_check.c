@@ -37,7 +37,7 @@ static cnet_status p_init(cnet_ctx *c, const cnet_host *h, void **st)
     if (rc == CNET_OK) rc = h->instance_bind(c, ih, ah);
     return rc;
 }
-static const cnet_plugin pl = { CNET_ABI_VERSION, sizeof(cnet_plugin), "test", "1.0.0", p_init, 0, 0, 0 };
-CNET_PLUGIN(test, pl)
+static const cnet_plugin pl = { CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "test", "1.0.0", p_init, 0, 0, 0 };
+CNET_APP_PLUGIN(test, pl)
 
 int main(void) { return (int)sizeof(cnet_core) & 0; }

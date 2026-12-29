@@ -18,7 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-extern const cnet_plugin *cnet_plugin_entry_wifi(void);
+extern const cnet_plugin *cnet_com_plugin_entry_wifi(void);
 
 static int count_open_fds(void)
 {
@@ -295,7 +295,7 @@ static void test_wifi_handshake_ping_and_status(void)
 
     static const char *all_star[] = {"*"};
     static cnet_export_rule rule = {NULL, all_star, 1u};
-    const cnet_plugin *plugs[] = {cnet_plugin_entry_wifi(), NULL};
+    const cnet_plugin *plugs[] = {cnet_com_plugin_entry_wifi(), NULL};
     uint8_t psk[32];
     memset(psk, 0xAB, 32u);
 
@@ -307,7 +307,7 @@ static void test_wifi_handshake_ping_and_status(void)
     ca.psk_len = 32u;
     ca.export_rules = &rule;
     ca.n_export_rules = 1u;
-    ca.static_plugins = plugs;
+    ca.static_com_plugins = plugs;
     ca.cfg_get = wifi_cfg_get;
     ca.cfg_user = &wca;
 
@@ -318,7 +318,7 @@ static void test_wifi_handshake_ping_and_status(void)
     cb.psk_len = 32u;
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
-    cb.static_plugins = plugs;
+    cb.static_com_plugins = plugs;
     cb.cfg_get = wifi_cfg_get;
     cb.cfg_user = &wcb;
 
@@ -379,7 +379,7 @@ static void test_wifi_slow_reader_backpressure(void)
 
     static const char *all_star[] = {"*"};
     static cnet_export_rule rule = {NULL, all_star, 1u};
-    const cnet_plugin *plugs[] = {cnet_plugin_entry_wifi(), NULL};
+    const cnet_plugin *plugs[] = {cnet_com_plugin_entry_wifi(), NULL};
     uint8_t psk[32];
     memset(psk, 0xCD, 32u);
 
@@ -391,7 +391,7 @@ static void test_wifi_slow_reader_backpressure(void)
     ca.psk_len = 32u;
     ca.export_rules = &rule;
     ca.n_export_rules = 1u;
-    ca.static_plugins = plugs;
+    ca.static_com_plugins = plugs;
     ca.cfg_get = wifi_cfg_get;
     ca.cfg_user = &wca;
 
@@ -402,7 +402,7 @@ static void test_wifi_slow_reader_backpressure(void)
     cb.psk_len = 32u;
     cb.export_rules = &rule;
     cb.n_export_rules = 1u;
-    cb.static_plugins = plugs;
+    cb.static_com_plugins = plugs;
     cb.cfg_get = wifi_cfg_get;
     cb.cfg_user = &wcb;
 
@@ -491,7 +491,7 @@ static void test_wifi_100_cycles_no_fd_leaks(void)
 
         static const char *all_star[] = {"*"};
         static cnet_export_rule rule = {NULL, all_star, 1u};
-        const cnet_plugin *plugs[] = {cnet_plugin_entry_wifi(), NULL};
+        const cnet_plugin *plugs[] = {cnet_com_plugin_entry_wifi(), NULL};
         uint8_t psk[32];
         memset(psk, 0x55, 32u);
 
@@ -503,7 +503,7 @@ static void test_wifi_100_cycles_no_fd_leaks(void)
         ca.psk_len = 32u;
         ca.export_rules = &rule;
         ca.n_export_rules = 1u;
-        ca.static_plugins = plugs;
+        ca.static_com_plugins = plugs;
         ca.cfg_get = wifi_cfg_get;
         ca.cfg_user = &wca;
 
@@ -514,7 +514,7 @@ static void test_wifi_100_cycles_no_fd_leaks(void)
         cb.psk_len = 32u;
         cb.export_rules = &rule;
         cb.n_export_rules = 1u;
-        cb.static_plugins = plugs;
+        cb.static_com_plugins = plugs;
         cb.cfg_get = wifi_cfg_get;
         cb.cfg_user = &wcb;
 

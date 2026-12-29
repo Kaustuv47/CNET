@@ -106,6 +106,7 @@ static void bt_stop(void *state)
 static const cnet_plugin s_bt_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_COM,
     "bluetooth",
     "1.1.0",
     bt_init,
@@ -114,4 +115,4 @@ static const cnet_plugin s_bt_plugin = {
     NULL
 };
 
-CNET_PLUGIN(bluetooth, s_bt_plugin)
+CNET_COM_PLUGIN(bluetooth, s_bt_plugin)

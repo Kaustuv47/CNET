@@ -334,6 +334,7 @@ static void testfix_on_peer_lost(void *state, uint16_t session, const char *peer
 static const cnet_plugin s_testfix_plugin = {
     .abi = CNET_ABI_VERSION,
     .struct_size = sizeof(cnet_plugin),
+    .kind = CNET_PLUGIN_KIND_APP,
     .name = "testfix",
     .version = "0.1.0",
     .init = testfix_init,
@@ -342,7 +343,7 @@ static const cnet_plugin s_testfix_plugin = {
     .on_peer_lost = testfix_on_peer_lost,
 };
 
-CNET_PLUGIN(testfix, s_testfix_plugin)
+CNET_APP_PLUGIN(testfix, s_testfix_plugin)
 
 #ifdef CNET_BUILD_STATIC
 testfix_stats_t testfix_stats(void)

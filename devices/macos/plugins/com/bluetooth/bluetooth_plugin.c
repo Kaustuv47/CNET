@@ -73,7 +73,7 @@ static cnet_status ble_link_open(cnet_link *l, void *user)
 {
     (void)l;
     bt_mac_state *st = (bt_mac_state *)user;
-    if (!st || !st->ble) {
+    if (!st || !st->link_enabled || !st->ble) {
         return CNET_E_UNSUPPORTED;
     }
     return ble_macos_start_link(st->ble);
@@ -92,7 +92,7 @@ static cnet_status ble_link_connect(cnet_link *l, void *user, const cnet_addr *p
 {
     (void)l;
     bt_mac_state *st = (bt_mac_state *)user;
-    if (!st || !st->ble) {
+    if (!st || !st->link_enabled || !st->ble) {
         return CNET_E_UNSUPPORTED;
     }
     return ble_macos_connect(st->ble, peer);
@@ -112,6 +112,14 @@ static void ble_link_disconnect(void *conn)
 {
     ble_macos_disconnect(conn);
 }
+#else
+static cnet_status ble_link_open(cnet_link *l, void *user) { (void)l; (void)user; return CNET_E_UNSUPPORTED; }
+static void ble_link_close(cnet_link *l, void *user) { (void)l; (void)user; }
+static cnet_status ble_link_connect(cnet_link *l, void *user, const cnet_addr *peer) { (void)l; (void)user; (void)peer; return CNET_E_UNSUPPORTED; }
+static size_t ble_link_writable(void *conn) { (void)conn; return 0u; }
+static cnet_status ble_link_send(void *conn, const uint8_t *data, size_t n) { (void)conn; (void)data; (void)n; return CNET_E_UNSUPPORTED; }
+static void ble_link_disconnect(void *conn) { (void)conn; }
+#endif
 
 static uint16_t ble_link_max_chunk(void *conn)
 {
@@ -146,7 +154,6 @@ static const cnet_link_ops s_ble_link_ops = {
     ble_link_disconnect,
     ble_link_max_chunk
 };
-#endif
 
 static cnet_status bt_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
                            cnet_args *args, cnet_reply *reply)
@@ -256,14 +263,12 @@ static cnet_status bt_init(cnet_ctx *ctx, const cnet_host *host, void **state)
             rc = CNET_E_IO;
             goto fail;
         }
-        if (st->link_enabled) {
-            rc = host->link_register(ctx, &s_ble_link_ops, st, &st->link);
-            if (rc != CNET_OK) {
-                goto fail;
-            }
-        }
     }
 #endif
+    rc = host->link_register(ctx, &s_ble_link_ops, st, &st->link);
+    if (rc != CNET_OK) {
+        goto fail;
+    }
 
     cnet_instance_def idef = {0u, "node", NULL, 0u};
     cnet_inst_h *inst0 = NULL;
@@ -327,6 +332,7 @@ static void bt_stop(void *state)
 static const cnet_plugin s_bluetooth_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_COM,
     "bluetooth",
     "1.1.0",
     bt_init,
@@ -335,4 +341,4 @@ static const cnet_plugin s_bluetooth_plugin = {
     NULL
 };
 
-CNET_PLUGIN(bluetooth, s_bluetooth_plugin)
+CNET_COM_PLUGIN(bluetooth, s_bluetooth_plugin)

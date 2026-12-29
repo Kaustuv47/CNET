@@ -3,11 +3,36 @@
 #include <stddef.h>
 #include <string.h>
 
+static bool com_ability_name_allowed(const char *plugin_name, const char *abil_name)
+{
+    if (!plugin_name || !abil_name || strncmp(abil_name, "cnet.", 5u) != 0) {
+        return false;
+    }
+    const char *rest = abil_name + 5u;
+    size_t plen = strlen(plugin_name);
+    if (plen == 0u || strncmp(rest, plugin_name, plen) != 0) {
+        return false;
+    }
+    return rest[plen] == '\0' || rest[plen] == '.';
+}
+
 static cnet_status host_ability_register(cnet_ctx *ctx, const cnet_ability *def,
                                          void *user, cnet_abil_h **out)
 {
     if (!ctx || !ctx->core || !def) {
         return CNET_E_INVAL;
+    }
+    if (ctx->plugin_idx < CNET_MAX_PLUGINS) {
+        const cnet_plugin_slot *slot = &ctx->core->plugins[ctx->plugin_idx];
+        if (slot->def && slot->def->kind == CNET_PLUGIN_KIND_COM &&
+            !com_ability_name_allowed(slot->def->name, def->name)) {
+            CNET_LOGE("plug", "com plugin %s rejected ability '%s' (must be cnet.%s or cnet.%s.*)",
+                      slot->def->name ? slot->def->name : "?",
+                      def->name ? def->name : "?",
+                      slot->def->name ? slot->def->name : "?",
+                      slot->def->name ? slot->def->name : "?");
+            return CNET_E_PERM;
+        }
     }
     cnet_local_abil *a = NULL;
     cnet_status st = cnet_abil_register(&ctx->core->abil, ctx->plugin_idx, def, user, &a);
@@ -254,35 +279,54 @@ static const char *host_cfg_get(cnet_ctx *ctx, const char *key)
     return ctx->core->cfg.cfg_get(ctx->core->cfg.cfg_user, key);
 }
 
+static cnet_status host_app_link_register(cnet_ctx *ctx, const cnet_link_ops *ops,
+                                          void *user, cnet_link **out)
+{
+    (void)ops;
+    (void)user;
+    if (out) {
+        *out = NULL;
+    }
+    if (ctx && ctx->core && ctx->plugin_idx < CNET_MAX_PLUGINS) {
+        const cnet_plugin_slot *slot = &ctx->core->plugins[ctx->plugin_idx];
+        CNET_LOGE("plug", "app plugin %s denied link_register()",
+                  (slot->def && slot->def->name) ? slot->def->name : "?");
+    }
+    return CNET_E_PERM;
+}
+
 void cnet_host_fill(cnet_core *c)
 {
     if (!c) {
         return;
     }
-    memset(&c->host, 0, sizeof(c->host));
-    c->host.struct_size = sizeof(cnet_host);
-    c->host.abi = CNET_ABI_VERSION;
-    c->host.ability_register = host_ability_register;
-    c->host.ability_unregister = host_ability_unregister;
-    c->host.instance_register = host_instance_register;
-    c->host.instance_unregister = host_instance_unregister;
-    c->host.instance_bind = host_instance_bind;
-    c->host.instance_unbind = host_instance_unbind;
-    c->host.link_register = host_link_register;
-    c->host.timer_start = host_timer_start;
-    c->host.timer_cancel = host_timer_cancel;
-    c->host.run_on_core = host_run_on_core;
-    c->host.emit_event = host_emit_event;
-    c->host.link_peer_found = host_link_peer_found;
-    c->host.link_peer_lost = host_link_peer_lost;
-    c->host.link_conn_up = host_link_conn_up;
-    c->host.link_rx = host_link_rx;
-    c->host.link_conn_down = host_link_conn_down;
-    c->host.blk_alloc = cnet_blk_alloc;
-    c->host.blk_alloc_ctrl = cnet_blk_alloc_ctrl;
-    c->host.blk_free = cnet_blk_free;
-    c->host.log = cnet_pal_log;
-    c->host.cfg_get = host_cfg_get;
-    c->host.now_ms = cnet_pal_now_ms;
-    c->host.now_us = cnet_pal_now_us;
+    memset(&c->host_com, 0, sizeof(c->host_com));
+    c->host_com.struct_size = sizeof(cnet_host);
+    c->host_com.abi = CNET_ABI_VERSION;
+    c->host_com.ability_register = host_ability_register;
+    c->host_com.ability_unregister = host_ability_unregister;
+    c->host_com.instance_register = host_instance_register;
+    c->host_com.instance_unregister = host_instance_unregister;
+    c->host_com.instance_bind = host_instance_bind;
+    c->host_com.instance_unbind = host_instance_unbind;
+    c->host_com.link_register = host_link_register;
+    c->host_com.timer_start = host_timer_start;
+    c->host_com.timer_cancel = host_timer_cancel;
+    c->host_com.run_on_core = host_run_on_core;
+    c->host_com.emit_event = host_emit_event;
+    c->host_com.link_peer_found = host_link_peer_found;
+    c->host_com.link_peer_lost = host_link_peer_lost;
+    c->host_com.link_conn_up = host_link_conn_up;
+    c->host_com.link_rx = host_link_rx;
+    c->host_com.link_conn_down = host_link_conn_down;
+    c->host_com.blk_alloc = cnet_blk_alloc;
+    c->host_com.blk_alloc_ctrl = cnet_blk_alloc_ctrl;
+    c->host_com.blk_free = cnet_blk_free;
+    c->host_com.log = cnet_pal_log;
+    c->host_com.cfg_get = host_cfg_get;
+    c->host_com.now_ms = cnet_pal_now_ms;
+    c->host_com.now_us = cnet_pal_now_us;
+
+    c->host_app = c->host_com;
+    c->host_app.link_register = host_app_link_register;
 }

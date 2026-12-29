@@ -132,9 +132,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$WORK/plug_a" "$WORK/plug_b" "$WORK/data_a" "$WORK/data_b" "$WORK/fs_root"
-cp "$FS_MOD" "$WORK/plug_a/"
-cp "$GPIO_MOD" "$WORK/plug_b/"
+mkdir -p "$WORK/plug_a/app" "$WORK/plug_b/app" "$WORK/data_a" "$WORK/data_b" "$WORK/fs_root"
+cp "$FS_MOD" "$WORK/plug_a/app/"
+cp "$GPIO_MOD" "$WORK/plug_b/app/"
 echo "hello-cnet" > "$WORK/fs_root/readme.txt"
 
 PORT_A=17420

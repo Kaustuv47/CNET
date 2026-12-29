@@ -134,18 +134,20 @@ static void test_start_order_and_quarantine(void)
     memset(s_order, 0, sizeof(s_order));
     s_order_len = 0;
 
-    static const cnet_plugin p_spy1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "spy1", "1.0", spy1_init, spy1_start, spy1_stop, NULL};
-    static const cnet_plugin p_fail = {CNET_ABI_VERSION, sizeof(cnet_plugin), "fail", "1.0", fail_init, NULL, NULL, NULL};
-    static const cnet_plugin p_bad_abi = {99u, sizeof(cnet_plugin), "badabi", "1.0", spy1_init, NULL, NULL, NULL};
-    static const cnet_plugin p_spy2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), "spy2", "1.0", spy2_init, spy2_start, spy2_stop, NULL};
-    static const cnet_plugin p_link = {CNET_ABI_VERSION, sizeof(cnet_plugin), "linkspy", "1.0", spy_link_init, NULL, NULL, NULL};
+    static const cnet_plugin p_spy1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "spy1", "1.0", spy1_init, spy1_start, spy1_stop, NULL};
+    static const cnet_plugin p_fail = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "fail", "1.0", fail_init, NULL, NULL, NULL};
+    static const cnet_plugin p_bad_abi = {99u, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "badabi", "1.0", spy1_init, NULL, NULL, NULL};
+    static const cnet_plugin p_spy2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "spy2", "1.0", spy2_init, spy2_start, spy2_stop, NULL};
+    static const cnet_plugin p_link = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "linkspy", "1.0", spy_link_init, NULL, NULL, NULL};
 
-    const cnet_plugin *tbl[] = {&p_spy1, &p_fail, &p_bad_abi, &p_spy2, &p_link, NULL};
+    const cnet_plugin *com_tbl[] = {&p_link, NULL};
+    const cnet_plugin *app_tbl[] = {&p_spy1, &p_fail, &p_bad_abi, &p_spy2, NULL};
 
     cnet_core core;
     cnet_config cfg = {0};
     cfg.auth_mode = CNET_AUTH_NONE;
-    cfg.static_plugins = tbl;
+    cfg.static_com_plugins = com_tbl;
+    cfg.static_app_plugins = app_tbl;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
@@ -161,11 +163,11 @@ static void test_start_order_and_quarantine(void)
 
 static void test_testfix_freeze_aids(void)
 {
-    const cnet_plugin *tbl[] = {cnet_plugin_entry_testfix(), NULL};
+    const cnet_plugin *tbl[] = {cnet_app_plugin_entry_testfix(), NULL};
     cnet_core core;
     cnet_config cfg = {0};
     cfg.auth_mode = CNET_AUTH_NONE;
-    cfg.static_plugins = tbl;
+    cfg.static_app_plugins = tbl;
     cfg.cfg_get = cfg_esp32;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
@@ -198,16 +200,16 @@ static void test_queue_full_and_pool_accounting(void)
     uint8_t byte = 0xAA;
 
     for (size_t i = 0; i < CNET_EVENT_QUEUE_DEPTH; i++) {
-        cnet_status st = core.host.link_rx(&dummy_link, &dummy_conn, &byte, 1u);
+        cnet_status st = core.host_com.link_rx(&dummy_link, &dummy_conn, &byte, 1u);
         if (st == CNET_E_BUSY) {
             break;
         }
         TEST_ASSERT_EQUAL_INT(CNET_OK, st);
     }
     /* Next one must be E_BUSY (either pool or queue full) */
-    TEST_ASSERT_EQUAL_INT(CNET_E_BUSY, core.host.link_rx(&dummy_link, &dummy_conn, &byte, 1u));
+    TEST_ASSERT_EQUAL_INT(CNET_E_BUSY, core.host_com.link_rx(&dummy_link, &dummy_conn, &byte, 1u));
     /* n > CNET_BLK_SIZE -> E_INVAL */
-    TEST_ASSERT_EQUAL_INT(CNET_E_INVAL, core.host.link_rx(&dummy_link, &dummy_conn, &byte, CNET_BLK_SIZE + 1u));
+    TEST_ASSERT_EQUAL_INT(CNET_E_INVAL, core.host_com.link_rx(&dummy_link, &dummy_conn, &byte, CNET_BLK_SIZE + 1u));
 
     cnet_core_deinit(&core);
     TEST_ASSERT_EQUAL_size_t(avail_before, cnet_pool_available());
@@ -241,13 +243,13 @@ static cnet_status bk_init(cnet_ctx *ctx, const cnet_host *h, void **st)
 
 static void test_known_backoff_and_tiebreak(void)
 {
-    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), "bk", "1.0", bk_init, NULL, NULL, NULL};
+    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "bk", "1.0", bk_init, NULL, NULL, NULL};
     const cnet_plugin *tbl[] = {&p_bk, NULL};
 
     cnet_core core;
     cnet_config cfg = {0};
     cfg.auth_mode = CNET_AUTH_NONE;
-    cfg.static_plugins = tbl;
+    cfg.static_com_plugins = tbl;
     memset(cfg.node_id, 0x50, CNET_NODE_ID_LEN);
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
@@ -261,19 +263,19 @@ static void test_known_backoff_and_tiebreak(void)
     smaller.bytes[0] = 1;
     smaller.has_node_id = true;
     memset(smaller.node_id, 0x10, CNET_NODE_ID_LEN);
-    core.host.link_peer_found(&core.links[0], &smaller);
+    core.host_com.link_peer_found(&core.links[0], &smaller);
 
     /* Peer with SAME node_id -> ignored */
     cnet_addr self_a = smaller;
     self_a.bytes[0] = 2;
     memset(self_a.node_id, 0x50, CNET_NODE_ID_LEN);
-    core.host.link_peer_found(&core.links[0], &self_a);
+    core.host_com.link_peer_found(&core.links[0], &self_a);
 
     /* Peer with LARGER node_id -> we initiate with backoff 1s, 2s, 4s, 8s, 16s, 30s, 30s */
     cnet_addr larger = smaller;
     larger.bytes[0] = 3;
     memset(larger.node_id, 0x90, CNET_NODE_ID_LEN);
-    core.host.link_peer_found(&core.links[0], &larger);
+    core.host_com.link_peer_found(&core.links[0], &larger);
 
     /* Advance 100s in 50ms steps */
     for (int step = 0; step < 2000; step++) {
@@ -295,13 +297,13 @@ static void test_known_backoff_and_tiebreak(void)
 
 static void test_known_pinned_survives_mdns_and_lost(void)
 {
-    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), "bk", "1.0", bk_init, NULL, NULL, NULL};
+    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "bk", "1.0", bk_init, NULL, NULL, NULL};
     const cnet_plugin *tbl[] = {&p_bk, NULL};
 
     cnet_core core;
     cnet_config cfg = {0};
     cfg.auth_mode = CNET_AUTH_NONE;
-    cfg.static_plugins = tbl;
+    cfg.static_com_plugins = tbl;
     memset(cfg.node_id, 0x50, CNET_NODE_ID_LEN);
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
@@ -316,7 +318,7 @@ static void test_known_pinned_survives_mdns_and_lost(void)
     static_peer.bytes[2] = 1;
     static_peer.bytes[3] = 6;
     static_peer.has_node_id = false;
-    core.host.link_peer_found(&core.links[0], &static_peer);
+    core.host_com.link_peer_found(&core.links[0], &static_peer);
     (void)cnet_core_step(&core, 0u);
     cnet_pal_sim_advance(50u);
     (void)cnet_core_step(&core, 0u);
@@ -326,9 +328,9 @@ static void test_known_pinned_survives_mdns_and_lost(void)
     cnet_addr mdns_peer = static_peer;
     mdns_peer.has_node_id = true;
     memset(mdns_peer.node_id, 0x10, CNET_NODE_ID_LEN);
-    core.host.link_peer_found(&core.links[0], &mdns_peer);
+    core.host_com.link_peer_found(&core.links[0], &mdns_peer);
     (void)cnet_core_step(&core, 0u);
-    core.host.link_peer_lost(&core.links[0], &mdns_peer);
+    core.host_com.link_peer_lost(&core.links[0], &mdns_peer);
     (void)cnet_core_step(&core, 0u);
 
     for (int step = 0; step < 100; step++) {
@@ -336,6 +338,136 @@ static void test_known_pinned_survives_mdns_and_lost(void)
         cnet_pal_sim_advance(50u);
     }
     TEST_ASSERT_TRUE(s_connect_count >= 3);
+
+    cnet_core_deinit(&core);
+}
+
+/* ---- ABI v6 com/app isolation tests ---- */
+static int s_wrong_kind_init_calls = 0;
+static int s_com_order_ok = 0;
+static cnet_status s_app_link_reg_st = CNET_OK;
+static cnet_status s_com_gpio_st = CNET_OK;
+static cnet_status s_com_wifi2_st = CNET_OK;
+static cnet_status s_com_custom_st = CNET_OK;
+static cnet_status s_com_wifi_st = CNET_E_INVAL;
+static cnet_status s_com_wifi_sub_st = CNET_E_INVAL;
+static bool s_com_started = false;
+
+static cnet_status dummy_op_fn(cnet_ctx *ctx, void *user, const cnet_call *call,
+                               cnet_args *args, cnet_reply *reply)
+{
+    (void)ctx; (void)user; (void)call; (void)args; (void)reply;
+    return CNET_OK;
+}
+
+static cnet_status wrong_kind_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)ctx; (void)h; (void)st;
+    s_wrong_kind_init_calls++;
+    return CNET_OK;
+}
+
+static cnet_status app_tries_link_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    s_app_link_reg_st = h->link_register(ctx, &s_link_spy_ops, NULL, NULL);
+    if (s_com_started) {
+        s_com_order_ok = 1;
+    }
+    return CNET_OK;
+}
+
+static cnet_status com_no_link_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    static const cnet_op op = {1u, "ping", "", "", 0u, dummy_op_fn};
+    static const cnet_ability ab = {"cnet.nolink", {1u, 0u, 0u, 0u}, "No link test ability", &op, 1u, NULL, 0u, NULL, 0u};
+    return h->ability_register(ctx, &ab, NULL, NULL);
+}
+
+static cnet_status com_wifi_policy_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)st;
+    static const cnet_op op = {1u, "ping", "", "", 0u, dummy_op_fn};
+    static const cnet_ability ab_gpio = {"cnet.gpio", {1u, 0u, 0u, 0u}, "Forbidden gpio ability", &op, 1u, NULL, 0u, NULL, 0u};
+    static const cnet_ability ab_w2 = {"cnet.wifi2", {1u, 0u, 0u, 0u}, "Forbidden prefix spoof", &op, 1u, NULL, 0u, NULL, 0u};
+    static const cnet_ability ab_cust = {"custom.wifi", {1u, 0u, 0u, 0u}, "Forbidden namespace", &op, 1u, NULL, 0u, NULL, 0u};
+    static const cnet_ability ab_wifi = {"cnet.wifi", {1u, 0u, 0u, 0u}, "Allowed own ability", &op, 1u, NULL, 0u, NULL, 0u};
+    static const cnet_ability ab_sub = {"cnet.wifi.ap", {1u, 0u, 0u, 0u}, "Allowed sub-ability", &op, 1u, NULL, 0u, NULL, 0u};
+
+    s_com_gpio_st = h->ability_register(ctx, &ab_gpio, NULL, NULL);
+    s_com_wifi2_st = h->ability_register(ctx, &ab_w2, NULL, NULL);
+    s_com_custom_st = h->ability_register(ctx, &ab_cust, NULL, NULL);
+    s_com_wifi_st = h->ability_register(ctx, &ab_wifi, NULL, NULL);
+    s_com_wifi_sub_st = h->ability_register(ctx, &ab_sub, NULL, NULL);
+    return h->link_register(ctx, &s_link_spy_ops, NULL, NULL);
+}
+
+static cnet_status com_wifi_policy_start(void *st)
+{
+    (void)st;
+    s_com_started = true;
+    return CNET_OK;
+}
+
+static cnet_status noop_app_init(cnet_ctx *ctx, const cnet_host *h, void **st)
+{
+    (void)ctx; (void)h; (void)st;
+    return CNET_OK;
+}
+
+static void test_com_app_isolation_and_policies(void)
+{
+    s_wrong_kind_init_calls = 0;
+    s_com_order_ok = 0;
+    s_app_link_reg_st = CNET_OK;
+    s_com_gpio_st = CNET_OK;
+    s_com_wifi2_st = CNET_OK;
+    s_com_custom_st = CNET_OK;
+    s_com_wifi_st = CNET_E_INVAL;
+    s_com_wifi_sub_st = CNET_E_INVAL;
+    s_com_started = false;
+
+    static const cnet_plugin p_app_wrong = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "appwrong", "1.0", wrong_kind_init, NULL, NULL, NULL};
+    static const cnet_plugin p_com_wrong = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "comwrong", "1.0", wrong_kind_init, NULL, NULL, NULL};
+    static const cnet_plugin p_com_nolink = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "nolink", "1.0", com_no_link_init, NULL, NULL, NULL};
+    static const cnet_plugin p_com_wifi = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "wifi", "1.0", com_wifi_policy_init, com_wifi_policy_start, NULL, NULL};
+    static const cnet_plugin p_app_link = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "applink", "1.0", app_tries_link_init, NULL, NULL, NULL};
+    static const cnet_plugin p_app_fill1 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "af1", "1.0", noop_app_init, NULL, NULL, NULL};
+    static const cnet_plugin p_app_fill2 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "af2", "1.0", noop_app_init, NULL, NULL, NULL};
+    static const cnet_plugin p_app_fill3 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "af3", "1.0", noop_app_init, NULL, NULL, NULL};
+    static const cnet_plugin p_app_fill4 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "af4", "1.0", noop_app_init, NULL, NULL, NULL};
+    static const cnet_plugin p_app_fill5 = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_APP, "af5", "1.0", noop_app_init, NULL, NULL, NULL};
+
+    const cnet_plugin *com_tbl[] = {&p_app_wrong, &p_com_nolink, &p_com_wifi, NULL};
+    const cnet_plugin *app_tbl[] = {&p_com_wrong, &p_app_link, &p_app_fill1, &p_app_fill2, &p_app_fill3, &p_app_fill4, &p_app_fill5, NULL};
+
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_com_plugins = com_tbl;
+    cfg.static_app_plugins = app_tbl;
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+
+    /* Misplaced plugins never had init() invoked */
+    TEST_ASSERT_EQUAL_INT(0, s_wrong_kind_init_calls);
+    /* com plugin loaded & started before app plugin */
+    TEST_ASSERT_EQUAL_INT(1, s_com_order_ok);
+    /* app plugin denied link_register() */
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, s_app_link_reg_st);
+    /* com plugin allowed only cnet.<name> and cnet.<name>.* */
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, s_com_gpio_st);
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, s_com_wifi2_st);
+    TEST_ASSERT_EQUAL_INT(CNET_E_PERM, s_com_custom_st);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, s_com_wifi_st);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, s_com_wifi_sub_st);
+    /* com plugin with 0 links was rejected and its ability rolled back */
+    TEST_ASSERT_NULL(cnet_abil_by_name(&core.abil, "cnet.nolink"));
+    TEST_ASSERT_NULL(cnet_abil_by_name(&core.abil, "cnet.gpio"));
+    TEST_ASSERT_NOT_NULL(cnet_abil_by_name(&core.abil, "cnet.wifi"));
+    TEST_ASSERT_NOT_NULL(cnet_abil_by_name(&core.abil, "cnet.wifi.ap"));
 
     cnet_core_deinit(&core);
 }
@@ -348,5 +480,6 @@ int main(void)
     RUN_TEST(test_queue_full_and_pool_accounting);
     RUN_TEST(test_known_backoff_and_tiebreak);
     RUN_TEST(test_known_pinned_survives_mdns_and_lost);
+    RUN_TEST(test_com_app_isolation_and_policies);
     return UNITY_END();
 }

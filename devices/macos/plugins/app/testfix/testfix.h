@@ -13,7 +13,7 @@ typedef struct testfix_stats_t {
 } testfix_stats_t;
 
 #ifdef CNET_BUILD_STATIC
-const cnet_plugin *cnet_plugin_entry_testfix(void);
+const cnet_plugin *cnet_app_plugin_entry_testfix(void);
 testfix_stats_t    testfix_stats(void);
 void               testfix_reset_stats(void);
 #endif

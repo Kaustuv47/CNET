@@ -17,16 +17,16 @@
 
 #ifdef CONFIG_CNET_PLUGIN_WIFI
 #  include "wifi_internal.h"
-const cnet_plugin *cnet_plugin_entry_wifi(void);
+const cnet_plugin *cnet_com_plugin_entry_wifi(void);
 #endif
 #ifdef CONFIG_CNET_PLUGIN_SERIAL
-const cnet_plugin *cnet_plugin_entry_serial(void);
+const cnet_plugin *cnet_com_plugin_entry_serial(void);
 #endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
-const cnet_plugin *cnet_plugin_entry_gpio(void);
+const cnet_plugin *cnet_app_plugin_entry_gpio(void);
 #endif
 #ifdef CONFIG_CNET_PLUGIN_BLUETOOTH
-const cnet_plugin *cnet_plugin_entry_bluetooth(void);
+const cnet_plugin *cnet_com_plugin_entry_bluetooth(void);
 #endif
 
 static const char *TAG = "cnet_node";
@@ -49,7 +49,8 @@ static const char *s_export_ptrs[16];
 static size_t s_export_count = 0u;
 static cnet_export_rule s_export_rule;
 
-static const cnet_plugin *s_static_plugins[8];
+static const cnet_plugin *s_static_com_plugins[5];
+static const cnet_plugin *s_static_app_plugins[4];
 
 static int hex_nibble(char ch)
 {
@@ -195,22 +196,26 @@ static void cnet_core_task(void *arg)
         cfg.n_export_rules = 1u;
     }
 
-    size_t n_plugs = 0u;
+    size_t n_com = 0u;
+    size_t n_app = 0u;
 #ifdef CONFIG_CNET_PLUGIN_WIFI
-    s_static_plugins[n_plugs++] = cnet_plugin_entry_wifi();
+    s_static_com_plugins[n_com++] = cnet_com_plugin_entry_wifi();
 #endif
 #ifdef CONFIG_CNET_PLUGIN_SERIAL
-    s_static_plugins[n_plugs++] = cnet_plugin_entry_serial();
-#endif
-#ifdef CONFIG_CNET_PLUGIN_GPIO
-    s_static_plugins[n_plugs++] = cnet_plugin_entry_gpio();
+    s_static_com_plugins[n_com++] = cnet_com_plugin_entry_serial();
 #endif
 #ifdef CONFIG_CNET_PLUGIN_BLUETOOTH
-    s_static_plugins[n_plugs++] = cnet_plugin_entry_bluetooth();
+    s_static_com_plugins[n_com++] = cnet_com_plugin_entry_bluetooth();
 #endif
-    s_static_plugins[n_plugs] = NULL;
+    s_static_com_plugins[n_com] = NULL;
 
-    cfg.static_plugins = s_static_plugins;
+#ifdef CONFIG_CNET_PLUGIN_GPIO
+    s_static_app_plugins[n_app++] = cnet_app_plugin_entry_gpio();
+#endif
+    s_static_app_plugins[n_app] = NULL;
+
+    cfg.static_com_plugins = s_static_com_plugins;
+    cfg.static_app_plugins = s_static_app_plugins;
     cfg.cfg_get = esp_cfg_get;
     cfg.cfg_user = NULL;
 

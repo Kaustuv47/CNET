@@ -21,8 +21,8 @@
 #include <termios.h>
 #include <unistd.h>
 
-extern const cnet_plugin *cnet_plugin_entry_serial(void);
-extern const cnet_plugin *cnet_plugin_entry_gpio(void);
+extern const cnet_plugin *cnet_com_plugin_entry_serial(void);
+extern const cnet_plugin *cnet_app_plugin_entry_gpio(void);
 
 static const uint8_t TEST_PSK[32] = {
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -284,6 +284,7 @@ static cnet_status mock_plug_init(cnet_ctx *ctx, const cnet_host *host, void **s
 static const cnet_plugin s_mock_plug = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
+    CNET_PLUGIN_KIND_COM,
     "mock_serial",
     "1.0.0",
     mock_plug_init,
@@ -439,7 +440,7 @@ static void test_serial_plugin_pty_cnet_v4_e2e(void)
     mock->master_fd = mfd;
 
     static const cnet_plugin *host_plugs[2];
-    host_plugs[0] = cnet_plugin_entry_serial();
+    host_plugs[0] = cnet_com_plugin_entry_serial();
     host_plugs[1] = NULL;
 
     static const char *all_export[1] = {"*"};
@@ -455,16 +456,18 @@ static void test_serial_plugin_pty_cnet_v4_e2e(void)
     hcfg.psk_len = 32u;
     hcfg.export_rules = &erule;
     hcfg.n_export_rules = 1u;
-    hcfg.static_plugins = host_plugs;
+    hcfg.static_com_plugins = host_plugs;
     hcfg.cfg_get = pty_cfg_get_host;
     hcfg.cfg_user = sname;
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&host_core, &hcfg));
 
-    static const cnet_plugin *mock_plugs[3];
+    static const cnet_plugin *mock_plugs[2];
+    static const cnet_plugin *mock_app_plugs[2];
     mock_plugs[0] = &s_mock_plug;
-    mock_plugs[1] = cnet_plugin_entry_gpio();
-    mock_plugs[2] = NULL;
+    mock_plugs[1] = NULL;
+    mock_app_plugs[0] = cnet_app_plugin_entry_gpio();
+    mock_app_plugs[1] = NULL;
 
     cnet_config mcfg;
     memset(&mcfg, 0, sizeof(mcfg));
@@ -478,7 +481,8 @@ static void test_serial_plugin_pty_cnet_v4_e2e(void)
     mcfg.max_frame = 512u;
     mcfg.export_rules = &erule;
     mcfg.n_export_rules = 1u;
-    mcfg.static_plugins = mock_plugs;
+    mcfg.static_com_plugins = mock_plugs;
+    mcfg.static_app_plugins = mock_app_plugs;
     mcfg.cfg_get = pty_cfg_get_mock;
     mcfg.cfg_user = mock;
 

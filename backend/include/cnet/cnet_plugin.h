@@ -268,10 +268,16 @@ typedef struct cnet_host {
 } cnet_host;
 
 /* ------------------------------------------------------------------ the plugin descriptor */
+typedef enum {
+    CNET_PLUGIN_KIND_COM = 1,   /* communication plugin (lives in com/; must register >=1 link) */
+    CNET_PLUGIN_KIND_APP = 2    /* application plugin (lives in app/; cannot register links) */
+} cnet_plugin_kind;
+
 typedef struct cnet_plugin {
     uint32_t    abi;            /* MUST equal CNET_ABI_VERSION */
     uint32_t    struct_size;    /* sizeof(cnet_plugin) at plugin build time */
-    const char *name;           /* "gpio" */
+    uint8_t     kind;           /* CNET_PLUGIN_KIND_COM or CNET_PLUGIN_KIND_APP */
+    const char *name;           /* "wifi", "gpio", ... */
     const char *version;        /* "1.0.0" */
     /* init: register abilities/links; allocate *state. No hardware activity that can fail slowly. */
     cnet_status (*init)(cnet_ctx *ctx, const cnet_host *host, void **state);
@@ -281,15 +287,21 @@ typedef struct cnet_plugin {
     void        (*on_peer_lost)(void *state, uint16_t session, const char *peer_name);   /* may be NULL */
 } cnet_plugin;
 
-/* One macro, two expansions, chosen by the build system. */
+/* Separate entry symbols enforce com/ vs app/ placement before init() ever runs. */
 #ifdef CNET_BUILD_STATIC
-#  define CNET_PLUGIN(NAME, DESC)                                          \
-     const cnet_plugin *cnet_plugin_entry_##NAME(void);                    \
-     const cnet_plugin *cnet_plugin_entry_##NAME(void) { return &(DESC); }
+#  define CNET_COM_PLUGIN(NAME, DESC)                                      \
+     const cnet_plugin *cnet_com_plugin_entry_##NAME(void);                \
+     const cnet_plugin *cnet_com_plugin_entry_##NAME(void) { return &(DESC); }
+#  define CNET_APP_PLUGIN(NAME, DESC)                                      \
+     const cnet_plugin *cnet_app_plugin_entry_##NAME(void);                \
+     const cnet_plugin *cnet_app_plugin_entry_##NAME(void) { return &(DESC); }
 #else
-#  define CNET_PLUGIN(NAME, DESC)                                          \
-     CNET_EXPORT const cnet_plugin *cnet_plugin_entry(void);               \
-     CNET_EXPORT const cnet_plugin *cnet_plugin_entry(void) { return &(DESC); }
+#  define CNET_COM_PLUGIN(NAME, DESC)                                      \
+     CNET_EXPORT const cnet_plugin *cnet_com_plugin_entry(void);           \
+     CNET_EXPORT const cnet_plugin *cnet_com_plugin_entry(void) { return &(DESC); }
+#  define CNET_APP_PLUGIN(NAME, DESC)                                      \
+     CNET_EXPORT const cnet_plugin *cnet_app_plugin_entry(void);           \
+     CNET_EXPORT const cnet_plugin *cnet_app_plugin_entry(void) { return &(DESC); }
 #endif
 
 #endif /* CNET_PLUGIN_H */

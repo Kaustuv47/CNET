@@ -23,13 +23,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     ca.node_id[7] = 1u;
     ca.auth_mode = CNET_AUTH_NONE;
     ca.dev_export_all = true;
-    ca.static_plugins = tbl_a;
+    ca.static_com_plugins = tbl_a;
 
     strcpy(cb.name, "fuzz-b");
     cb.node_id[7] = 2u;
     cb.auth_mode = CNET_AUTH_NONE;
     cb.dev_export_all = true;
-    cb.static_plugins = tbl_b;
+    cb.static_com_plugins = tbl_b;
 
     if (cnet_core_init(&a, &ca) != CNET_OK || cnet_core_init(&b, &cb) != CNET_OK) {
         return 0;
