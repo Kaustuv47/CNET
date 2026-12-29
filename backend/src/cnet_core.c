@@ -441,7 +441,8 @@ void cnet_known_on_found(cnet_core *c, cnet_link *l, const cnet_addr *a)
 
     bool is_static = !a->has_node_id;
     bool pinned = is_static || (!is_new && kp->pinned);
-    bool should_init = pinned || (memcmp(c->node_id, a->node_id, CNET_NODE_ID_LEN) < 0);
+    /* BLE GATT peripherals cannot initiate toward a GATT central; kind==2 peers always dial out. */
+    bool should_init = pinned || (a->kind == 2u) || (memcmp(c->node_id, a->node_id, CNET_NODE_ID_LEN) < 0);
     if (is_new) {
         memset(kp, 0, sizeof(*kp));
         kp->used = true;
@@ -482,6 +483,18 @@ void cnet_known_on_lost(cnet_core *c, cnet_link *l, const cnet_addr *a)
     }
 }
 
+static bool core_has_ready_peer_id(const cnet_core *c, const uint8_t peer_id[CNET_NODE_ID_LEN])
+{
+    for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
+        const cnet_session *s = &c->sessions[i];
+        if (s->state == CNET_SS_READY &&
+            memcmp(s->peer_id, peer_id, CNET_NODE_ID_LEN) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void cnet_known_tick(cnet_core *c, uint32_t now_ms)
 {
     if (!c) {
@@ -490,6 +503,9 @@ void cnet_known_tick(cnet_core *c, uint32_t now_ms)
     for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
         cnet_known_peer *kp = &c->known[i];
         if (!kp->used || kp->session >= 0 || kp->backoff_ms == 0u) {
+            continue;
+        }
+        if (kp->addr.has_node_id && core_has_ready_peer_id(c, kp->addr.node_id)) {
             continue;
         }
         if ((int32_t)(now_ms - kp->next_try_ms) < 0) {

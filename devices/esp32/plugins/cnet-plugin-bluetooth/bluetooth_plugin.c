@@ -1,22 +1,43 @@
-#include "cnet/cnet_plugin.h"
+#include "ble_internal.h"
 
-static cnet_status bt_op_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
-                              cnet_args *args, cnet_reply *reply)
-{
-    (void)ctx;
-    (void)user;
-    (void)call;
-    (void)args;
-    (void)reply;
-    return CNET_E_UNSUPPORTED;
-}
+#include <string.h>
+
+typedef struct bt_esp_state {
+    cnet_ctx        *ctx;
+    const cnet_host *host;
+    cnet_link       *link;
+    cnet_abil_h     *abil;
+} bt_esp_state;
+
+static bt_esp_state s_bt_state;
 
 static const cnet_op s_bt_ops[] = {
-    {1u, "scan", "duration_ms:u16", "addr:str,rssi:i8,name:str", 0u, bt_op_scan},
+    {1u, "scan",       "duration_ms:u16?",          "addr:str,rssi:i8,name:str,addr_type:u8", CNET_OPF_BLOCKING,                     ble_ability_scan},
+    {2u, "status",     "",                          "connected:bool,addr:str",                0u,                                    ble_ability_status},
+    {3u, "connect",    "addr:str,addr_type:u8?",    "",                                       CNET_OPF_MUTATING | CNET_OPF_BLOCKING, ble_ability_connect},
+    {4u, "disconnect", "",                          "",                                       CNET_OPF_MUTATING | CNET_OPF_BLOCKING, ble_ability_disconnect},
+    {5u, "gatt_read",  "svc:str,chr:str",           "val:bytes",                              CNET_OPF_BLOCKING,                     ble_ability_gatt_read},
+    {6u, "gatt_write", "svc:str,chr:str,val:bytes", "",                                       CNET_OPF_MUTATING | CNET_OPF_BLOCKING, ble_ability_gatt_write},
+};
+
+static const cnet_evdef s_bt_events[] = {
+    {1u, "state", "connected:bool,addr:str"},
 };
 
 static const cnet_ability s_bt_abil = {
-    "cnet.bluetooth", {1u, 0u, 0u, 0u}, "ESP32 Bluetooth scan and advertisement discovery", s_bt_ops, 1u, NULL, 0u, NULL, 0u
+    "cnet.bluetooth", {1u, 0u, 0u, 0u}, "ESP32 BLE scan, GATT client/server, and link",
+    s_bt_ops, 6u, s_bt_events, 1u, NULL, 0u
+};
+
+static const cnet_link_ops s_ble_link_ops = {
+    sizeof(cnet_link_ops),
+    "ble",
+    ble_nimble_link_open,
+    ble_nimble_link_close,
+    ble_nimble_link_connect,
+    ble_nimble_link_send,
+    ble_nimble_link_disconnect,
+    ble_nimble_link_max_chunk
 };
 
 static cnet_status bt_init(cnet_ctx *ctx, const cnet_host *host, void **state)
@@ -24,28 +45,55 @@ static cnet_status bt_init(cnet_ctx *ctx, const cnet_host *host, void **state)
     if (!ctx || !host || !state) {
         return CNET_E_INVAL;
     }
-    *state = NULL;
-    cnet_abil_h *ab = NULL;
-    cnet_inst_h *inst0 = NULL;
+    memset(&s_bt_state, 0, sizeof(s_bt_state));
+    s_bt_state.ctx = ctx;
+    s_bt_state.host = host;
+
+    cnet_status rc = host->link_register(ctx, &s_ble_link_ops, &s_bt_state, &s_bt_state.link);
+    if (rc != CNET_OK) {
+        return rc;
+    }
+
     cnet_instance_def idef = {0u, "node", NULL, 0u};
-    cnet_status rc = host->ability_register(ctx, &s_bt_abil, NULL, &ab);
+    cnet_inst_h *inst0 = NULL;
+    rc = host->ability_register(ctx, &s_bt_abil, &s_bt_state, &s_bt_state.abil);
     if (rc == CNET_OK) {
         rc = host->instance_register(ctx, &idef, &inst0);
     }
     if (rc == CNET_OK) {
-        rc = host->instance_bind(ctx, inst0, ab);
+        rc = host->instance_bind(ctx, inst0, s_bt_state.abil);
     }
-    return rc;
+    if (rc != CNET_OK) {
+        return rc;
+    }
+
+    *state = &s_bt_state;
+    return CNET_OK;
+}
+
+static cnet_status bt_start(void *state)
+{
+    bt_esp_state *st = (bt_esp_state *)state;
+    if (!st) {
+        return CNET_E_INVAL;
+    }
+    return ble_nimble_esp_start(st->ctx, st->host, st->link, st->abil);
+}
+
+static void bt_stop(void *state)
+{
+    (void)state;
+    ble_nimble_esp_stop();
 }
 
 static const cnet_plugin s_bt_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
     "bluetooth",
-    "0.1.0",
+    "1.1.0",
     bt_init,
-    NULL,
-    NULL,
+    bt_start,
+    bt_stop,
     NULL
 };
 

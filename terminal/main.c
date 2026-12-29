@@ -970,12 +970,12 @@ static void execute_and_report(term_app *app, const char *ability, uint16_t inst
     cnet_status op_st = CNET_OK;
     char diag[4096] = "[]";
     cnet_status trans = term_call_op(app->cli, app->sel_peer_name, ability, inst,
-                                     op_name, kv, n_kv, 0u, &op_st, diag, sizeof(diag));
+                                     op_name, kv, n_kv, 5000u, &op_st, diag, sizeof(diag));
     if (trans == CNET_E_PEERLOST || trans == CNET_E_IO) {
         app->connected = false;
         if (ensure_connected(app) == CNET_OK) {
             trans = term_call_op(app->cli, app->sel_peer_name, ability, inst,
-                                 op_name, kv, n_kv, 0u, &op_st, diag, sizeof(diag));
+                                 op_name, kv, n_kv, 5000u, &op_st, diag, sizeof(diag));
         }
     }
     if (trans != CNET_OK) {

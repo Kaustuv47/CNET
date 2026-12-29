@@ -17,6 +17,9 @@
 #  include "wifi_internal.h"
 const cnet_plugin *cnet_plugin_entry_wifi(void);
 #endif
+#ifdef CONFIG_CNET_PLUGIN_SERIAL
+const cnet_plugin *cnet_plugin_entry_serial(void);
+#endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
 const cnet_plugin *cnet_plugin_entry_gpio(void);
 #endif
@@ -29,7 +32,15 @@ static const char *TAG = "cnet_node";
 static cnet_core s_core;
 static char s_node_name[CNET_NAME_MAX + 1];
 static char s_node_id_hex[CNET_NODE_ID_LEN * 2 + 1];
+#ifdef CONFIG_CNET_PLUGIN_WIFI
 static char s_wifi_port[12];
+#endif
+#ifdef CONFIG_CNET_PLUGIN_SERIAL
+static char s_ser_uart[8];
+static char s_ser_tx[8];
+static char s_ser_rx[8];
+static char s_ser_baud[16];
+#endif
 static char s_gpio_def[4];
 static char s_export_buf[256];
 static const char *s_export_ptrs[16];
@@ -124,6 +135,20 @@ static const char *esp_cfg_get(void *user, const char *key)
         return (CONFIG_CNET_WIFI_STATIC_PEERS[0] != '\0') ? CONFIG_CNET_WIFI_STATIC_PEERS : NULL;
     }
 #endif
+#ifdef CONFIG_CNET_PLUGIN_SERIAL
+    if (strcmp(key, "serial.uart") == 0) {
+        return s_ser_uart;
+    }
+    if (strcmp(key, "serial.tx_pin") == 0) {
+        return s_ser_tx;
+    }
+    if (strcmp(key, "serial.rx_pin") == 0) {
+        return s_ser_rx;
+    }
+    if (strcmp(key, "serial.baud") == 0) {
+        return s_ser_baud;
+    }
+#endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
     if (strcmp(key, "gpio.allowed") == 0) {
         return (CONFIG_CNET_GPIO_ALLOWED_PINS[0] != '\0') ? CONFIG_CNET_GPIO_ALLOWED_PINS : NULL;
@@ -171,6 +196,9 @@ static void cnet_core_task(void *arg)
     size_t n_plugs = 0u;
 #ifdef CONFIG_CNET_PLUGIN_WIFI
     s_static_plugins[n_plugs++] = cnet_plugin_entry_wifi();
+#endif
+#ifdef CONFIG_CNET_PLUGIN_SERIAL
+    s_static_plugins[n_plugs++] = cnet_plugin_entry_serial();
 #endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
     s_static_plugins[n_plugs++] = cnet_plugin_entry_gpio();
@@ -222,12 +250,21 @@ void app_main(void)
 
 #ifdef CONFIG_CNET_PLUGIN_WIFI
     snprintf(s_wifi_port, sizeof(s_wifi_port), "%d", CONFIG_CNET_WIFI_PORT);
+    (void)wifi_sta_esp_init();
     if (CONFIG_CNET_WIFI_SSID[0] != '\0') {
         cnet_status wst = wifi_sta_esp_connect(CONFIG_CNET_WIFI_SSID, CONFIG_CNET_WIFI_PASSWORD, 15000u);
         if (wst != CNET_OK) {
             ESP_LOGW(TAG, "Wi-Fi connect timed out or failed (%d), continuing", (int)wst);
         }
+    } else {
+        (void)wifi_sta_esp_connect_saved(0u);
     }
+#endif
+#ifdef CONFIG_CNET_PLUGIN_SERIAL
+    snprintf(s_ser_uart, sizeof(s_ser_uart), "%d", CONFIG_CNET_SERIAL_UART_NUM);
+    snprintf(s_ser_tx, sizeof(s_ser_tx), "%d", CONFIG_CNET_SERIAL_TX_PIN);
+    snprintf(s_ser_rx, sizeof(s_ser_rx), "%d", CONFIG_CNET_SERIAL_RX_PIN);
+    snprintf(s_ser_baud, sizeof(s_ser_baud), "%d", CONFIG_CNET_SERIAL_BAUD);
 #endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
     snprintf(s_gpio_def, sizeof(s_gpio_def), "%d", CONFIG_CNET_GPIO_DEFAULT_LEVEL);

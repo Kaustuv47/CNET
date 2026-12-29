@@ -99,7 +99,7 @@
 #    define CNET_MAX_PLUGINS           8
 #  endif
 #  ifndef CNET_MAX_LINKS
-#    define CNET_MAX_LINKS             2
+#    define CNET_MAX_LINKS             3
 #  endif
 #  ifndef CNET_MAX_KNOWN_PEERS
 #    define CNET_MAX_KNOWN_PEERS       4
@@ -167,7 +167,8 @@
 
 /* ---------- derived ---------- */
 #define CNET_MAX_PAYLOAD   (CNET_MAX_FRAME - CNET_HDR_SIZE - CNET_TAG_SIZE)
-#define CNET_BLK_SIZE      CNET_MAX_PAYLOAD
+/* RX links may hand up to one complete on-wire frame per link_rx() call. */
+#define CNET_BLK_SIZE      CNET_MAX_FRAME
 
 _Static_assert(CNET_MAX_LOCAL_ABILITIES <= 32, "export masks are uint32_t");
 _Static_assert(CNET_MAX_PLUGINS <= 32, "instance owner masks are uint32_t");

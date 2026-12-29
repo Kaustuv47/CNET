@@ -5,6 +5,8 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
 - **FULL**: macOS / POSIX host daemon (`cnetd`), dynamic plugin hot-loading (`dlopen`), `libcnet` Unix-socket SDK, `cnet` CLI, descriptor caching, `UPDATE` announcements, and remote ability invocation by name.
 - **LITE**: ESP32 / FreeRTOS embedded target (`CNET_PROFILE_LITE`), zero heap allocation in hot paths, static plugin registration, bounded frames (`512` bytes default), and hardware plugins.
 
+> **Protocol & Porting Specification:** See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the complete normative wire specification, handshake math, descriptor schemas, signature grammar, daemon control protocol, and device/language porting guide.
+
 ---
 
 ## Repository Layout
@@ -15,10 +17,10 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
   - `backend/pal_sim/` — Deterministic virtual-clock simulation PAL and simulated byte link.
 - `devices/macos/` — macOS / POSIX host target:
   - `devices/macos/backend/` — POSIX/dlopen PAL (`pal/`), `libcnet` client library (`libcnet/`), `cnetd` control daemon (`cnetd/`), `cnet` CLI (`cnet-cli/`), and `launchd` plist (`packaging/`).
-  - `devices/macos/plugins/` — Standalone macOS plugins: `wifi/` (POSIX TCP + Bonjour mDNS), `fs/` (`FULL`-profile path-confined filesystem), `gpio/` (host GPIO state/safety plugin), `bluetooth/` (`v1.0` stub), and `testfix/` (golden test fixture).
+  - `devices/macos/plugins/` — Standalone macOS plugins: `wifi/` (POSIX TCP + Bonjour mDNS), `serial/` (POSIX `termios` USB/UART SLIP link), `fs/` (`FULL`-profile path-confined filesystem), `gpio/` (host GPIO state/safety plugin), `bluetooth/` (`v1.0` stub), and `testfix/` (golden test fixture).
 - `devices/esp32/` — ESP32 / FreeRTOS target:
   - `devices/esp32/backend/` — FreeRTOS ESP-IDF PAL (`pal/pal_esp_idf.c`) and `cnet-core` ESP-IDF component (`cnet-core/`).
-  - `devices/esp32/plugins/` — Standalone ESP32 plugin ESP-IDF components: `cnet-plugin-wifi/` (lwIP TCP + STA + ESP mDNS), `cnet-plugin-gpio/` (ESP-IDF GPIO driver + ISR watch + `hold_ms`), and `cnet-plugin-bluetooth/`.
+  - `devices/esp32/plugins/` — Standalone ESP32 plugin ESP-IDF components: `cnet-plugin-wifi/` (lwIP TCP + STA + ESP mDNS), `cnet-plugin-serial/` (`driver/uart` SLIP link), `cnet-plugin-gpio/` (ESP-IDF GPIO driver + ISR watch + `hold_ms`), and `cnet-plugin-bluetooth/`.
   - `devices/esp32/examples/cnet_node/` — Complete ESP-IDF firmware example.
 - `terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
 - `tools/` — Header/vector checker (`check_headers.sh`) and golden vector generator (`gen_vectors.py`).
@@ -93,6 +95,12 @@ port = "7420"
 mdns = "1"
 # static_peers = "192.168.1.50:7420"
 
+[plugins.serial]
+# Connect purely over USB-UART without Wi-Fi/BLE:
+port = "/dev/cu.usbserial-0001"
+baud = "115200"
+role = "initiator"
+
 [plugins.fs]
 roots = "shared=/tmp/cnet_shared"
 ```
@@ -147,5 +155,6 @@ idf.py build flash monitor
 Key `menuconfig` menus:
 - **CNET Backbone** (`devices/esp32/backend/cnet-core`): `CNET_NODE_NAME`, `CNET_AUTH_MODE`, `CNET_PSK_HEX`, `CNET_EXPORT_PAIRED`, `CNET_TASK_STACK`, `CNET_TASK_PRIO`, `CNET_MAX_FRAME`.
 - **CNET Wi-Fi Plugin** (`devices/esp32/plugins/cnet-plugin-wifi`): `CNET_PLUGIN_WIFI`, `CNET_WIFI_SSID`, `CNET_WIFI_PASSWORD`, `CNET_WIFI_PORT`, `CNET_WIFI_STATIC_PEERS`.
+- **CNET Serial Plugin** (`devices/esp32/plugins/cnet-plugin-serial`): `CNET_PLUGIN_SERIAL`, `CNET_SERIAL_UART_NUM`, `CNET_SERIAL_TX_PIN`, `CNET_SERIAL_RX_PIN`, `CNET_SERIAL_BAUD` *(when using `UART0` for serial-only over USB, also disable console UART via `CONFIG_ESP_CONSOLE_NONE=y`)*.
 - **CNET GPIO Plugin** (`devices/esp32/plugins/cnet-plugin-gpio`): `CNET_PLUGIN_GPIO`, `CNET_GPIO_ALLOWED_PINS`, `CNET_GPIO_DEFAULT_LEVEL`.
 - **CNET Bluetooth Plugin** (`devices/esp32/plugins/cnet-plugin-bluetooth`): `CNET_PLUGIN_BLUETOOTH`.

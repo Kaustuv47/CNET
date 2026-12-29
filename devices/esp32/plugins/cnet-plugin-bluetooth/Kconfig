@@ -1,7 +1,6 @@
-menu "CNET Bluetooth Plugin"
-
 config CNET_PLUGIN_BLUETOOTH
-    bool "Enable Bluetooth stub plugin"
+    bool "Enable CNET Bluetooth Low Energy (BLE) transport and ability plugin"
     default y
-
-endmenu
+    help
+        Exposes the cnet.bluetooth ability (BLE scan, GATT client/server)
+        and the CNET-over-BLE NimBLE transport link.

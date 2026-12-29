@@ -39,7 +39,14 @@ cnet_status wifi_ability_status(cnet_ctx *ctx, void *user, const cnet_call *call
                                 cnet_args *args, cnet_reply *reply);
 cnet_status wifi_ability_rssi(cnet_ctx *ctx, void *user, const cnet_call *call,
                               cnet_args *args, cnet_reply *reply);
+cnet_status wifi_ability_connect(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                 cnet_args *args, cnet_reply *reply);
+cnet_status wifi_ability_disconnect(cnet_ctx *ctx, void *user, const cnet_call *call,
+                                    cnet_args *args, cnet_reply *reply);
 
+cnet_status wifi_sta_esp_init(void);
 cnet_status wifi_sta_esp_connect(const char *ssid, const char *pass, uint32_t timeout_ms);
+cnet_status wifi_sta_esp_connect_saved(uint32_t timeout_ms);
+void        wifi_sta_esp_set_abil(cnet_ctx *ctx, const cnet_host *host, cnet_abil_h *abil);
 
 #endif /* CNET_WIFI_INTERNAL_H */

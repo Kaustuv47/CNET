@@ -293,7 +293,7 @@ cnet_status cnet_pal_workers_start(unsigned n_workers)
         s_worker_q = NULL;
         return CNET_E_NOMEM;
     }
-    uint32_t words = (4096u + (uint32_t)sizeof(StackType_t) - 1u) / (uint32_t)sizeof(StackType_t);
+    uint32_t words = (6144u + (uint32_t)sizeof(StackType_t) - 1u) / (uint32_t)sizeof(StackType_t);
     if (xTaskCreate(worker_task_fn, "cnet_worker", (uint32_t)words, NULL,
                     (UBaseType_t)4u, &s_worker_task) != pdPASS) {
         vSemaphoreDelete(s_worker_done);

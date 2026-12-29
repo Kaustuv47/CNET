@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(CNET C)
+if(APPLE)
+    enable_language(OBJC)
+    find_library(CNET_COREBLUETOOTH_FRAMEWORK CoreBluetooth REQUIRED)
+    find_library(CNET_FOUNDATION_FRAMEWORK Foundation REQUIRED)
+endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -186,6 +191,23 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_link_options(cnet_plugin_wifi PRIVATE ${CNET_SANITIZE_FLAGS})
     target_link_libraries(cnet_plugin_wifi PRIVATE Threads::Threads)
 
+    add_library(cnet_plugin_serial MODULE
+        devices/macos/plugins/serial/serial_plugin.c
+        devices/shared/cnet_serial_proto.c
+    )
+    set_target_properties(cnet_plugin_serial PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "cnet_serial"
+    )
+    target_include_directories(cnet_plugin_serial PRIVATE
+        ${CNET_BACKEND_INCLUDE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/devices/shared
+    )
+    target_compile_definitions(cnet_plugin_serial PRIVATE ${CNET_PROFILE_DEF})
+    target_compile_options(cnet_plugin_serial PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
+    target_link_options(cnet_plugin_serial PRIVATE ${CNET_SANITIZE_FLAGS})
+    target_link_libraries(cnet_plugin_serial PRIVATE Threads::Threads)
+
     # ---- macOS SDK (libcnet static + shared) & tools (cnetd, cnet) ----
     add_library(libcnet_static STATIC
         devices/macos/backend/libcnet/libcnet.c
@@ -221,7 +243,12 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_compile_definitions(cnetd PRIVATE ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
     target_compile_options(cnetd PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnetd PRIVATE ${CNET_SANITIZE_FLAGS})
-    target_link_libraries(cnetd PRIVATE cnet_core cnet_plugin_wifi_static Threads::Threads)
+    if(APPLE)
+        target_link_options(cnetd PRIVATE
+            "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/backend/cnetd/Info.plist"
+        )
+    endif()
+    target_link_libraries(cnetd PRIVATE cnet_core cnet_plugin_wifi_static cnet_plugin_serial_static Threads::Threads)
 
     add_executable(cnet
         devices/macos/backend/cnet-cli/cnet_cli.c
@@ -253,12 +280,40 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_compile_options(cnet_plugin_gpio PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_gpio PRIVATE ${CNET_SANITIZE_FLAGS})
 
-    add_library(cnet_plugin_bluetooth MODULE devices/macos/plugins/bluetooth/bluetooth_plugin.c)
+    if(APPLE)
+        set(CNET_BT_MAC_SRCS devices/macos/plugins/bluetooth/ble_macos.m)
+        set_source_files_properties(${CNET_BT_MAC_SRCS} PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra;-Werror"
+        )
+    else()
+        set(CNET_BT_MAC_SRCS)
+    endif()
+
+    add_library(cnet_plugin_bluetooth MODULE
+        devices/macos/plugins/bluetooth/bluetooth_plugin.c
+        ${CNET_BT_MAC_SRCS}
+    )
     set_target_properties(cnet_plugin_bluetooth PROPERTIES PREFIX "" OUTPUT_NAME "cnet_bluetooth")
-    target_include_directories(cnet_plugin_bluetooth PRIVATE ${CNET_BACKEND_INCLUDE})
+    target_include_directories(cnet_plugin_bluetooth PRIVATE
+        ${CNET_BACKEND_INCLUDE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/devices/shared
+    )
     target_compile_definitions(cnet_plugin_bluetooth PRIVATE ${CNET_PROFILE_DEF})
-    target_compile_options(cnet_plugin_bluetooth PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
+    target_compile_options(cnet_plugin_bluetooth PRIVATE $<$<COMPILE_LANGUAGE:C>:${CNET_WARN_FLAGS}> ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_bluetooth PRIVATE ${CNET_SANITIZE_FLAGS})
+    if(APPLE)
+        target_link_libraries(cnet_plugin_bluetooth PRIVATE
+            ${CNET_COREBLUETOOTH_FRAMEWORK}
+            ${CNET_FOUNDATION_FRAMEWORK}
+            Threads::Threads
+        )
+        add_custom_command(TARGET cnet_plugin_bluetooth POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/run/plugins"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:cnet_plugin_bluetooth>"
+                "${CMAKE_BINARY_DIR}/run/plugins/$<TARGET_FILE_NAME:cnet_plugin_bluetooth>"
+        )
+    endif()
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/terminal/CMakeLists.txt")
         add_subdirectory(terminal)
@@ -273,11 +328,42 @@ target_compile_definitions(cnet_plugin_gpio_static PUBLIC ${CNET_PROFILE_DEF} CN
 target_compile_options(cnet_plugin_gpio_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
 target_link_options(cnet_plugin_gpio_static PUBLIC ${CNET_SANITIZE_FLAGS})
 
-add_library(cnet_plugin_bluetooth_static STATIC devices/macos/plugins/bluetooth/bluetooth_plugin.c)
-target_include_directories(cnet_plugin_bluetooth_static PUBLIC ${CNET_BACKEND_INCLUDE})
+add_library(cnet_plugin_bluetooth_static STATIC
+    devices/macos/plugins/bluetooth/bluetooth_plugin.c
+    $<$<BOOL:${APPLE}>:devices/macos/plugins/bluetooth/ble_macos.m>
+)
+if(APPLE)
+    set_source_files_properties(devices/macos/plugins/bluetooth/ble_macos.m PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra;-Werror"
+    )
+endif()
+target_include_directories(cnet_plugin_bluetooth_static PUBLIC
+    ${CNET_BACKEND_INCLUDE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/shared
+)
 target_compile_definitions(cnet_plugin_bluetooth_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
-target_compile_options(cnet_plugin_bluetooth_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
+target_compile_options(cnet_plugin_bluetooth_static PRIVATE $<$<COMPILE_LANGUAGE:C>:${CNET_WARN_FLAGS}> ${CNET_SANITIZE_FLAGS})
 target_link_options(cnet_plugin_bluetooth_static PUBLIC ${CNET_SANITIZE_FLAGS})
+if(APPLE)
+    target_link_libraries(cnet_plugin_bluetooth_static PUBLIC
+        ${CNET_COREBLUETOOTH_FRAMEWORK}
+        ${CNET_FOUNDATION_FRAMEWORK}
+        Threads::Threads
+    )
+endif()
+
+add_library(cnet_plugin_serial_static STATIC
+    devices/macos/plugins/serial/serial_plugin.c
+    devices/shared/cnet_serial_proto.c
+)
+target_include_directories(cnet_plugin_serial_static PUBLIC
+    ${CNET_BACKEND_INCLUDE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/shared
+)
+target_compile_definitions(cnet_plugin_serial_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
+target_compile_options(cnet_plugin_serial_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
+target_link_options(cnet_plugin_serial_static PUBLIC ${CNET_SANITIZE_FLAGS})
+target_link_libraries(cnet_plugin_serial_static PUBLIC Threads::Threads)
 
 # ---- Golden test helper library ----
 if(CNET_BUILD_TESTS AND TARGET unity)
@@ -342,6 +428,9 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     endif()
     cnet_add_unit_test(wifi test/unit/test_wifi.c)
     target_link_libraries(cnet_test_wifi PRIVATE cnet_plugin_wifi_static)
+    cnet_add_unit_test(serial test/unit/test_serial.c)
+    target_include_directories(cnet_test_serial PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/devices/shared)
+    target_link_libraries(cnet_test_serial PRIVATE cnet_plugin_serial_static cnet_plugin_gpio_static)
     cnet_add_sim_test(safety test/sim/test_safety.c)
     target_link_libraries(cnet_test_safety PRIVATE cnet_plugin_gpio_static cnet_plugin_bluetooth_static)
     if(CNET_PROFILE STREQUAL "FULL")

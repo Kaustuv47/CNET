@@ -4,13 +4,20 @@
 #include <string.h>
 
 static const cnet_op s_wifi_ops[] = {
-    {1u, "scan", "", "ssid:str,rssi:i8,chan:u8", CNET_OPF_BLOCKING, wifi_ability_scan},
-    {2u, "status", "", "connected:bool,ssid:str,ip:str", 0u, wifi_ability_status},
-    {3u, "rssi", "", "rssi:i8", 0u, wifi_ability_rssi},
+    {1u, "scan",       "",                                 "ssid:str,rssi:i8,chan:u8",       CNET_OPF_BLOCKING,                     wifi_ability_scan},
+    {2u, "status",     "",                                 "connected:bool,ssid:str,ip:str", 0u,                                    wifi_ability_status},
+    {3u, "rssi",       "",                                 "rssi:i8",                        0u,                                    wifi_ability_rssi},
+    {4u, "connect",    "ssid:str,password:str?,save:bool?", "",                              CNET_OPF_MUTATING | CNET_OPF_BLOCKING, wifi_ability_connect},
+    {5u, "disconnect", "forget:bool?",                     "",                               CNET_OPF_MUTATING | CNET_OPF_BLOCKING, wifi_ability_disconnect},
+};
+
+static const cnet_evdef s_wifi_events[] = {
+    {1u, "state", "connected:bool,ssid:str,ip:str"},
 };
 
 static const cnet_ability s_wifi_ability = {
-    "cnet.wifi", {1u, 0u, 0u, 0u}, "ESP32 Wi-Fi scan, connection status, and RSSI", s_wifi_ops, 3u, NULL, 0u, NULL, 0u
+    "cnet.wifi", {1u, 1u, 0u, 0u}, "ESP32 Wi-Fi scan, connect/disconnect, status, and RSSI",
+    s_wifi_ops, 5u, s_wifi_events, 1u, NULL, 0u
 };
 
 #ifndef CNET_PROFILE_FULL
@@ -40,6 +47,7 @@ static void wrapped_close(cnet_link *l, void *user)
     if (!ps) {
         return;
     }
+    wifi_sta_esp_set_abil(NULL, NULL, NULL);
     if (ps->mdns) {
         wifi_mdns_stop(ps->mdns);
         ps->mdns = NULL;
@@ -108,7 +116,11 @@ static cnet_status wifi_plugin_init(cnet_ctx *ctx, const cnet_host *host, void *
     ps->ctx = ctx;
     ps->host = host;
 
-    cnet_status st = wifi_tcp_create(ctx, host, &ps->tcp);
+    cnet_status st = wifi_sta_esp_init();
+    if (st != CNET_OK) {
+        goto fail;
+    }
+    st = wifi_tcp_create(ctx, host, &ps->tcp);
     if (st != CNET_OK) {
         goto fail;
     }
@@ -132,12 +144,14 @@ static cnet_status wifi_plugin_init(cnet_ctx *ctx, const cnet_host *host, void *
         if (st != CNET_OK) {
             goto fail;
         }
+        wifi_sta_esp_set_abil(ctx, host, ps->abil);
     }
 
     *state = ps;
     return CNET_OK;
 
 fail:
+    wifi_sta_esp_set_abil(NULL, NULL, NULL);
     if (ps->tcp) {
         wifi_tcp_destroy(ps->tcp);
         ps->tcp = NULL;
@@ -160,6 +174,7 @@ static void wifi_plugin_stop(void *state)
     if (!ps) {
         return;
     }
+    wifi_sta_esp_set_abil(NULL, NULL, NULL);
     if (ps->mdns) {
         wifi_mdns_stop(ps->mdns);
         ps->mdns = NULL;

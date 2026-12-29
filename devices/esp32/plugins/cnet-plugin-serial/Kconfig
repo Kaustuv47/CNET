@@ -1,0 +1,35 @@
+menu "CNET Serial Plugin"
+
+config CNET_PLUGIN_SERIAL
+    bool "Enable Serial (UART) link plugin"
+    default n
+    help
+        Enables CNET communication over UART / USB-serial (without requiring Wi-Fi or Bluetooth).
+        Note: UART0 shares the USB-UART bridge with ESP-IDF console logs; set
+        CONFIG_ESP_CONSOLE_UART_NONE=y when using UART0 for CNET, or use UART1/UART2 with separate TX/RX pins.
+
+config CNET_SERIAL_UART_NUM
+    int "UART controller number (0, 1, or 2)"
+    depends on CNET_PLUGIN_SERIAL
+    range 0 2
+    default 0
+
+config CNET_SERIAL_TX_PIN
+    int "UART TX GPIO (-1 = keep default UART pins)"
+    depends on CNET_PLUGIN_SERIAL
+    range -1 39
+    default -1
+
+config CNET_SERIAL_RX_PIN
+    int "UART RX GPIO (-1 = keep default UART pins)"
+    depends on CNET_PLUGIN_SERIAL
+    range -1 39
+    default -1
+
+config CNET_SERIAL_BAUD
+    int "UART baud rate"
+    depends on CNET_PLUGIN_SERIAL
+    range 9600 2000000
+    default 115200
+
+endmenu
