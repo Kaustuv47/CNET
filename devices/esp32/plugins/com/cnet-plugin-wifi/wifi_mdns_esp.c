@@ -59,22 +59,14 @@ static void mdns_browse_task(void *arg)
         mdns_result_t *results = NULL;
         esp_err_t err = mdns_query_ptr("_cnet", "_tcp", 2000, 8, &results);
         if (err == ESP_OK && results) {
-            for (mdns_result_t *r = results; r != NULL; r = r->next) {
-                mdns_ip_addr_t *v4 = NULL;
-                for (mdns_ip_addr_t *ip = r->addr; ip != NULL; ip = ip->next) {
-                    if (ip->addr.type == ESP_IPADDR_TYPE_V4) {
-                        v4 = ip;
-                        break;
-                    }
-                }
-                if (!v4) {
+            for (mdns_result_t *r = results; r != NULL && !ms->stopping; r = r->next) {
+                if (r->port == 0u) {
                     continue;
                 }
                 cnet_addr a;
                 memset(&a, 0, sizeof(a));
                 a.kind = 1u;
                 a.len = 6u;
-                memcpy(a.bytes, &v4->addr.u_addr.ip4.addr, 4u);
                 uint16_t pbe = htons(r->port);
                 memcpy(a.bytes + 4u, &pbe, 2u);
 
@@ -91,6 +83,32 @@ static void mdns_browse_task(void *arg)
                     memcmp(a.node_id, ms->self_id, CNET_NODE_ID_LEN) == 0) {
                     continue;
                 }
+
+                uint32_t ip4_addr = 0u;
+                bool have_v4 = false;
+                for (mdns_ip_addr_t *ip = r->addr; ip != NULL; ip = ip->next) {
+                    if (ip->addr.type == ESP_IPADDR_TYPE_V4) {
+                        ip4_addr = ip->addr.u_addr.ip4.addr;
+                        have_v4 = true;
+                        break;
+                    }
+                }
+                /*
+                 * espressif/mdns drops A records that precede SRV in a PTR reply
+                 * (e.g. macOS mDNSResponder sends PTR, AAAA, A, TXT, SRV).
+                 * Fall back to querying the resolved hostname directly.
+                 */
+                if (!have_v4 && r->hostname && r->hostname[0] != '\0') {
+                    esp_ip4_addr_t q_ip4 = {0};
+                    if (mdns_query_a(r->hostname, 1000, &q_ip4) == ESP_OK && q_ip4.addr != 0u) {
+                        ip4_addr = q_ip4.addr;
+                        have_v4 = true;
+                    }
+                }
+                if (!have_v4) {
+                    continue;
+                }
+                memcpy(a.bytes, &ip4_addr, 4u);
                 ms->host->link_peer_found(ms->link, &a);
             }
             mdns_query_results_free(results);

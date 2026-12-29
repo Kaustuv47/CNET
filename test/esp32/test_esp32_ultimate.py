@@ -933,13 +933,24 @@ def main() -> int:
         # 6. Individual transport matrix
         suite.section("6. Individual Transport Link Matrix")
 
-        def single_link(label: str, want_link: str, *, mdns: bool, static_peer: str, ser: bool, ble: bool, tout: float) -> None:
+        def single_link(
+            label: str,
+            want_link: str,
+            *,
+            node_id: str = "0102030405060708",
+            mdns: bool,
+            static_peer: str,
+            ser: bool,
+            ble: bool,
+            tout: float,
+            expect_inbound: bool = False,
+        ) -> None:
             try:
                 with tempfile.TemporaryDirectory(prefix="cl_") as ltd:
                     with Daemon(
                         cnetd, cnet, Path(ltd),
                         name=label,
-                        node_id="0102030405060708",
+                        node_id=node_id,
                         psk=args.psk,
                         plugin_dir=plug_ok_dir,
                         mdns=mdns,
@@ -948,6 +959,17 @@ def main() -> int:
                         ble=ble,
                     ) as d:
                         _, ms = d.wait_peer(args.peer, want_link=want_link, timeout=tout)
+                        if expect_inbound:
+                            m = re.search(r"wifi-tcp listening on port (\d+)", d.log_text())
+                            if not m or d._proc is None:
+                                raise AssertionError("missing listening port or daemon pid")
+                            lport = m.group(1)
+                            ls = subprocess.run(
+                                ["lsof", "-nP", "-iTCP", "-a", "-p", str(d._proc.pid)],
+                                capture_output=True, text=True, timeout=5.0,
+                            ).stdout
+                            if not any(f":{lport}->" in line and "ESTABLISHED" in line for line in ls.splitlines()):
+                                raise AssertionError(f"expected inbound conn on :{lport}, lsof=\n{ls}")
                         d.call_ok(args.peer, "core/0", "ping")
                         d.call_ok(args.peer, f"cnet.gpio/{args.pin}", "write", "level=1")
                         if d.call_ok(args.peer, f"cnet.gpio/{args.pin}", "read") != "[1]":
@@ -972,9 +994,15 @@ def main() -> int:
 
         if not args.skip_wifi:
             single_link("wifi_mdns", "wifi-tcp", mdns=True, static_peer="", ser=False, ble=False, tout=15.0)
+            single_link(
+                "wifi_mdns_esp_dials", "wifi-tcp",
+                node_id="a1a2a3a4a5a6a7a8",
+                mdns=True, static_peer="", ser=False, ble=False, tout=20.0,
+                expect_inbound=True,
+            )
             single_link("wifi_static", "wifi-tcp", mdns=False, static_peer=f"{args.ip}:{args.port}", ser=False, ble=False, tout=15.0)
         else:
-            suite.skip("link/wifi_mdns & wifi_static (skipped)")
+            suite.skip("link/wifi_mdns, wifi_mdns_esp_dials & wifi_static (skipped)")
 
         # 7. Live multipath failover matrix
         suite.section("7. Live Multipath Failover Matrix")
