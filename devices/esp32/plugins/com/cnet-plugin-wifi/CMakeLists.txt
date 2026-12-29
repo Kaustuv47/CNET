@@ -6,7 +6,7 @@ idf_component_register(
         "wifi_mdns_esp.c"
     INCLUDE_DIRS
         "."
-        "../../../../backend/include"
+        "../../../../../backend/include"
     REQUIRES
         cnet-core
         esp_wifi

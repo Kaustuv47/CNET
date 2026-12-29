@@ -137,18 +137,18 @@ if(TARGET mbedcrypto)
     target_link_libraries(cnet_sim PUBLIC mbedcrypto)
 endif()
 
-# ---- macOS Plugins (testfix, wifi, fs, gpio, bluetooth) ----
-add_library(cnet_plugin_testfix_static STATIC devices/macos/plugins/testfix/testfix.c)
+# ---- macOS Plugins (com: wifi, serial, bluetooth; app: fs, gpio, testfix) ----
+add_library(cnet_plugin_testfix_static STATIC devices/macos/plugins/app/testfix/testfix.c)
 target_include_directories(cnet_plugin_testfix_static PUBLIC
     ${CNET_BACKEND_INCLUDE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/testfix
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/app/testfix
 )
 target_compile_definitions(cnet_plugin_testfix_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
 target_compile_options(cnet_plugin_testfix_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
 target_link_options(cnet_plugin_testfix_static PUBLIC ${CNET_SANITIZE_FLAGS})
 
 if(CNET_PROFILE STREQUAL "FULL")
-    add_library(cnet_plugin_testfix MODULE devices/macos/plugins/testfix/testfix.c)
+    add_library(cnet_plugin_testfix MODULE devices/macos/plugins/app/testfix/testfix.c)
     set_target_properties(cnet_plugin_testfix PROPERTIES
         PREFIX ""
         OUTPUT_NAME "cnet_testfix"
@@ -160,13 +160,13 @@ if(CNET_PROFILE STREQUAL "FULL")
 endif()
 
 add_library(cnet_plugin_wifi_static STATIC
-    devices/macos/plugins/wifi/wifi_plugin.c
-    devices/macos/plugins/wifi/wifi_tcp.c
-    devices/macos/plugins/wifi/wifi_mdns_macos.c
+    devices/macos/plugins/com/wifi/wifi_plugin.c
+    devices/macos/plugins/com/wifi/wifi_tcp.c
+    devices/macos/plugins/com/wifi/wifi_mdns_macos.c
 )
 target_include_directories(cnet_plugin_wifi_static PUBLIC
     ${CNET_BACKEND_INCLUDE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/wifi
+    ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/com/wifi
 )
 target_compile_definitions(cnet_plugin_wifi_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
 target_compile_options(cnet_plugin_wifi_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -175,9 +175,9 @@ target_link_libraries(cnet_plugin_wifi_static PUBLIC Threads::Threads)
 
 if(CNET_PROFILE STREQUAL "FULL")
     add_library(cnet_plugin_wifi MODULE
-        devices/macos/plugins/wifi/wifi_plugin.c
-        devices/macos/plugins/wifi/wifi_tcp.c
-        devices/macos/plugins/wifi/wifi_mdns_macos.c
+        devices/macos/plugins/com/wifi/wifi_plugin.c
+        devices/macos/plugins/com/wifi/wifi_tcp.c
+        devices/macos/plugins/com/wifi/wifi_mdns_macos.c
     )
     set_target_properties(cnet_plugin_wifi PROPERTIES
         PREFIX ""
@@ -185,7 +185,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     )
     target_include_directories(cnet_plugin_wifi PRIVATE
         ${CNET_BACKEND_INCLUDE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/wifi
+        ${CMAKE_CURRENT_SOURCE_DIR}/devices/macos/plugins/com/wifi
     )
     target_compile_definitions(cnet_plugin_wifi PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(cnet_plugin_wifi PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -193,7 +193,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_link_libraries(cnet_plugin_wifi PRIVATE Threads::Threads)
 
     add_library(cnet_plugin_serial MODULE
-        devices/macos/plugins/serial/serial_plugin.c
+        devices/macos/plugins/com/serial/serial_plugin.c
         devices/shared/cnet_serial_proto.c
     )
     set_target_properties(cnet_plugin_serial PROPERTIES
@@ -261,20 +261,20 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_link_libraries(cnet PRIVATE libcnet_static)
 
     # ---- fs plugin (FULL) ----
-    add_library(cnet_plugin_fs_static STATIC devices/macos/plugins/fs/fs_plugin.c)
+    add_library(cnet_plugin_fs_static STATIC devices/macos/plugins/app/fs/fs_plugin.c)
     target_include_directories(cnet_plugin_fs_static PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_fs_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
     target_compile_options(cnet_plugin_fs_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_fs_static PUBLIC ${CNET_SANITIZE_FLAGS})
 
-    add_library(cnet_plugin_fs MODULE devices/macos/plugins/fs/fs_plugin.c)
+    add_library(cnet_plugin_fs MODULE devices/macos/plugins/app/fs/fs_plugin.c)
     set_target_properties(cnet_plugin_fs PROPERTIES PREFIX "" OUTPUT_NAME "cnet_fs")
     target_include_directories(cnet_plugin_fs PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_fs PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(cnet_plugin_fs PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_fs PRIVATE ${CNET_SANITIZE_FLAGS})
 
-    add_library(cnet_plugin_gpio MODULE devices/macos/plugins/gpio/gpio_plugin.c)
+    add_library(cnet_plugin_gpio MODULE devices/macos/plugins/app/gpio/gpio_plugin.c)
     set_target_properties(cnet_plugin_gpio PROPERTIES PREFIX "" OUTPUT_NAME "cnet_gpio")
     target_include_directories(cnet_plugin_gpio PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_gpio PRIVATE ${CNET_PROFILE_DEF})
@@ -282,7 +282,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     target_link_options(cnet_plugin_gpio PRIVATE ${CNET_SANITIZE_FLAGS})
 
     if(APPLE)
-        set(CNET_BT_MAC_SRCS devices/macos/plugins/bluetooth/ble_macos.m)
+        set(CNET_BT_MAC_SRCS devices/macos/plugins/com/bluetooth/ble_macos.m)
         set_source_files_properties(${CNET_BT_MAC_SRCS} PROPERTIES
             COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra;-Werror"
         )
@@ -291,7 +291,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     endif()
 
     add_library(cnet_plugin_bluetooth MODULE
-        devices/macos/plugins/bluetooth/bluetooth_plugin.c
+        devices/macos/plugins/com/bluetooth/bluetooth_plugin.c
         ${CNET_BT_MAC_SRCS}
     )
     set_target_properties(cnet_plugin_bluetooth PROPERTIES PREFIX "" OUTPUT_NAME "cnet_bluetooth")
@@ -323,18 +323,18 @@ if(CNET_PROFILE STREQUAL "FULL")
     install(TARGETS cnetd cnet RUNTIME DESTINATION bin)
 endif()
 
-add_library(cnet_plugin_gpio_static STATIC devices/macos/plugins/gpio/gpio_plugin.c)
+add_library(cnet_plugin_gpio_static STATIC devices/macos/plugins/app/gpio/gpio_plugin.c)
 target_include_directories(cnet_plugin_gpio_static PUBLIC ${CNET_BACKEND_INCLUDE})
 target_compile_definitions(cnet_plugin_gpio_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
 target_compile_options(cnet_plugin_gpio_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
 target_link_options(cnet_plugin_gpio_static PUBLIC ${CNET_SANITIZE_FLAGS})
 
 add_library(cnet_plugin_bluetooth_static STATIC
-    devices/macos/plugins/bluetooth/bluetooth_plugin.c
-    $<$<BOOL:${APPLE}>:devices/macos/plugins/bluetooth/ble_macos.m>
+    devices/macos/plugins/com/bluetooth/bluetooth_plugin.c
+    $<$<BOOL:${APPLE}>:devices/macos/plugins/com/bluetooth/ble_macos.m>
 )
 if(APPLE)
-    set_source_files_properties(devices/macos/plugins/bluetooth/ble_macos.m PROPERTIES
+    set_source_files_properties(devices/macos/plugins/com/bluetooth/ble_macos.m PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra;-Werror"
     )
 endif()
@@ -354,7 +354,7 @@ if(APPLE)
 endif()
 
 add_library(cnet_plugin_serial_static STATIC
-    devices/macos/plugins/serial/serial_plugin.c
+    devices/macos/plugins/com/serial/serial_plugin.c
     devices/shared/cnet_serial_proto.c
 )
 target_include_directories(cnet_plugin_serial_static PUBLIC

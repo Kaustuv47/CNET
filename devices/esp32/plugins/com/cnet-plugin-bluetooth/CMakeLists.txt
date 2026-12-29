@@ -4,8 +4,8 @@ idf_component_register(
         "ble_nimble_esp.c"
     INCLUDE_DIRS
         "."
-        "../../../../backend/include"
-        "../../../shared"
+        "../../../../../backend/include"
+        "../../../../shared"
     REQUIRES
         cnet-core
         bt

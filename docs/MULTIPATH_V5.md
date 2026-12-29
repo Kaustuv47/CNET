@@ -657,7 +657,7 @@ Each event carries `(watch_id, ev_seq)`; the subscriber drops older sequences. A
 ## 11. Platform rules
 
 **ESP32**
-- Path slots, BLE rings (`s_srv_tx_buf[2048]` / `s_srv_rx_buf[2048]` already static in [ble_nimble_esp.c](../devices/esp32/plugins/cnet-plugin-bluetooth/ble_nimble_esp.c#L30-L76)), and 2 control pool blocks (1 TX, 1 RX) are reserved at boot. NimBLE pools (`msys_1 = 24 × 256 B`, `msys_2 = 24 × 320 B` in `sdkconfig`) are reserved at `nimble_port_init()`, so `COLD` may save little heap. Log `free_heap` and `heap_caps_get_largest_free_block`.
+- Path slots, BLE rings (`s_srv_tx_buf[2048]` / `s_srv_rx_buf[2048]` already static in [ble_nimble_esp.c](../devices/esp32/plugins/com/cnet-plugin-bluetooth/ble_nimble_esp.c#L30-L76)), and 2 control pool blocks (1 TX, 1 RX) are reserved at boot. NimBLE pools (`msys_1 = 24 × 256 B`, `msys_2 = 24 × 320 B` in `sdkconfig`) are reserved at `nimble_port_init()`, so `COLD` may save little heap. Log `free_heap` and `heap_caps_get_largest_free_block`.
 - When the Wi-Fi path goes `DOWN`, hold off `esp_wifi_connect()` reconnect scans (`s_reconn_timer` in `wifi_sta_esp.c`) for about 4 s if BLE is a candidate. Do not wait to see a BLE connection: scanning can delay the advertising that leads to it.
 - Keep advertising while BLE is `COLD` and restart it after each disconnect. Tune the interval by measuring both reconnect time and Wi-Fi throughput.
 - Opening the USB serial port resets many dev boards through DTR/RTS. Verify `configure_port_fd` in `serial_plugin.c` avoids toggling DTR/RTS on your board.

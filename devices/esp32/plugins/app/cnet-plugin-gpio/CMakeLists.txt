@@ -2,7 +2,7 @@ idf_component_register(
     SRCS
         "gpio_plugin.c"
     INCLUDE_DIRS
-        "../../../../backend/include"
+        "../../../../../backend/include"
     REQUIRES
         cnet-core
         driver

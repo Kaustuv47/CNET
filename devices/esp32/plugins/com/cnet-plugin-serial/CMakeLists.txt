@@ -1,11 +1,11 @@
 idf_component_register(
     SRCS
         "serial_plugin.c"
-        "../../../shared/cnet_serial_proto.c"
+        "../../../../shared/cnet_serial_proto.c"
     INCLUDE_DIRS
         "."
-        "../../../shared"
-        "../../../../backend/include"
+        "../../../../shared"
+        "../../../../../backend/include"
     REQUIRES
         cnet-core
         driver
