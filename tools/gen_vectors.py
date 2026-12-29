@@ -32,14 +32,15 @@ def c_imap(d):       # unsigned-int keys, ASCENDING order
 # ------------------------------------------------------------------ constants
 HDR = 10
 T = dict(HELLO=1, HELLO_R=2, AUTH=3, AUTH_OK=4, OFFER=5, OFFER_ACK=6, READY=7, UPDATE=8,
-         CALL=0x10, REPLY=0x11, EVENT=0x12, CANCEL=0x13, PING=0x20, PONG=0x21, CLOSE=0x30, ERROR=0x7F)
+         CALL=0x10, REPLY=0x11, EVENT=0x12, CANCEL=0x13, SREL=0x14, SACK=0x15, BULK=0x16,
+         PING=0x20, PONG=0x21, CLOSE=0x30, ERROR=0x7F)
 FLAG_ENC = 1
 QOS_REL0 = 0x40
 QOS_EVT0 = 0xC0
 AUTH_NONE, AUTH_PSK = 1, 2
 
 def header(type_, flags, qos, sid, seq, ln):
-    return struct.pack("<BBBBHHH", 2, type_, flags, qos, sid, seq & 0xFFFF, ln)
+    return struct.pack("<BBBBHHH", 3, type_, flags, qos, sid, seq & 0xFFFF, ln)
 
 # ------------------------------------------------------------------ descriptors and hashing
 def op(id_, name, args, ret):  return c_imap({1: c_uint(id_), 2: c_tstr(name), 3: c_tstr(args), 4: c_tstr(ret)})
@@ -158,7 +159,7 @@ class Tx:
         return frame
 
 def hello_payload(node_id, name, profile, max_frame, features, h, auth_modes, nonce, reply=None):
-    d = {1: c_uint(5), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
+    d = {1: c_uint(6), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
          6: c_uint(features), 7: c_bstr(h), 8: c_uint(auth_modes), 9: c_bstr(nonce)}
     if reply is not None:
         d[10] = c_bool(reply[0]); d[11] = c_uint(reply[1])

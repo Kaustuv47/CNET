@@ -13,6 +13,20 @@ static void zero_vol(void *p, size_t n)
     }
 }
 
+static void put_le32(uint8_t out[4], uint32_t v)
+{
+    out[0] = (uint8_t)(v & 0xFFu);
+    out[1] = (uint8_t)((v >> 8) & 0xFFu);
+    out[2] = (uint8_t)((v >> 16) & 0xFFu);
+    out[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static uint32_t get_le32(const uint8_t in[4])
+{
+    return (uint32_t)in[0] | ((uint32_t)in[1] << 8) |
+           ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
+}
+
 static void build_nonce(const uint8_t iv[CNET_AEAD_IV_LEN], uint64_t ctr, uint8_t nonce[CNET_AEAD_NONCE_LEN])
 {
     memcpy(nonce, iv, CNET_AEAD_IV_LEN);
@@ -286,14 +300,292 @@ static bool path_is_keepable(const cnet_core *c, const cnet_session *s, const cn
     return true;
 }
 
+static bool srel_ch_for_type(const cnet_session *s, bool is_pinned, uint8_t type,
+                             uint8_t qos, size_t len, uint8_t *ch_out)
+{
+    if (!s || s->state != CNET_SS_READY || len + CNET_SREL_HDR_SIZE > CNET_MAX_PAYLOAD) {
+        return false;
+    }
+    uint8_t lane = (uint8_t)((qos >> 6) & 3u);
+    if (type == CNET_T_BULK) {
+        if (ch_out) {
+            *ch_out = CNET_SREL_CH_BULK;
+        }
+        return true;
+    }
+    if ((type == CNET_T_UPDATE || type == CNET_T_OFFER_ACK) && !is_pinned && lane == CNET_QOS_REL) {
+        if (ch_out) {
+            *ch_out = CNET_SREL_CH_REL;
+        }
+        return true;
+    }
+    if (type == CNET_T_REPLY && lane == CNET_QOS_REL && len > 40u) {
+        if (ch_out) {
+            *ch_out = CNET_SREL_CH_REL;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool srel_has_path_refs(const cnet_session *s, const cnet_path *p)
+{
+    if (!s || !p) {
+        return false;
+    }
+    for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+        for (uint8_t i = 0u; i < s->srel_tx_cnt[ch]; i++) {
+            uint8_t idx = (uint8_t)((s->srel_tx_head[ch] + i) % CNET_SREL_WIN);
+            const cnet_srel_slot *sl = &s->srel_tx[ch][idx];
+            if (sl->blk && sl->sent_path_idx == p->index && sl->sent_path_gen == p->gen) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static cnet_path *select_lane_path_for_len(cnet_core *c, const cnet_session *s, uint8_t lane, size_t min_wire_len)
+{
+    cnet_path *act = cnet_sess_active_path(c, s);
+    if (!c || !s || c->cfg.disable_lane_split) {
+        return act;
+    }
+    if (lane != CNET_TX_LANE_RT && lane != CNET_TX_LANE_BULK) {
+        return act;
+    }
+
+    size_t elig = 0u;
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        const cnet_path *p = &c->paths[i];
+        if (p->session_idx == (int16_t)s->index &&
+            (p->state == CNET_PS_ACTIVE || p->state == CNET_PS_STANDBY) &&
+            p->health == CNET_GOOD && p->link && p->link->ops) {
+            elig++;
+        }
+    }
+    if (elig < 2u) {
+        return act;
+    }
+
+    cnet_path *best = NULL;
+    int32_t best_metric = 0;
+    uint8_t best_tier = 255u;
+    uint8_t best_pref = 0u;
+
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        cnet_path *p = &c->paths[i];
+        if (p->session_idx != (int16_t)s->index ||
+            (p->state != CNET_PS_ACTIVE && p->state != CNET_PS_STANDBY) ||
+            p->health != CNET_GOOD || !p->link || !p->link->ops) {
+            continue;
+        }
+        const cnet_link_caps *caps = &p->link->ops->caps;
+        if (caps->cost_tier > 1u) {
+            continue;
+        }
+        if (min_wire_len > 0u) {
+            uint16_t mf = cnet_sess_path_max_frame(c, s, p);
+            if (mf > 0u && mf < min_wire_len) {
+                continue;
+            }
+        }
+        if (lane == CNET_TX_LANE_RT) {
+            int32_t eff_lat = p->rtt_inited ? ((p->srtt8 / 8) + (p->rttvar4 / 2)) : 50;
+            bool take = (!best) ||
+                        (eff_lat < best_metric) ||
+                        (eff_lat == best_metric && caps->base_pref > best_pref) ||
+                        (eff_lat == best_metric && caps->base_pref == best_pref && p == act);
+            if (take) {
+                best = p;
+                best_metric = eff_lat;
+                best_pref = caps->base_pref;
+            }
+        } else {
+            int32_t bw = (int32_t)((caps->bw_kbps > 0x7FFFFFFFu) ? 0x7FFFFFFFu : caps->bw_kbps);
+            bool take = (!best) ||
+                        (caps->cost_tier < best_tier) ||
+                        (caps->cost_tier == best_tier && bw > best_metric) ||
+                        (caps->cost_tier == best_tier && bw == best_metric && caps->base_pref > best_pref) ||
+                        (caps->cost_tier == best_tier && bw == best_metric && caps->base_pref == best_pref && p == act);
+            if (take) {
+                best = p;
+                best_tier = caps->cost_tier;
+                best_metric = bw;
+                best_pref = caps->base_pref;
+            }
+        }
+    }
+    return best ? best : act;
+}
+
+cnet_path *cnet_sess_select_lane_path(cnet_core *c, const cnet_session *s, uint8_t lane)
+{
+    return select_lane_path_for_len(c, s, lane, 0u);
+}
+
+bool cnet_sess_path_carries_traffic(cnet_core *c, const cnet_session *s, const cnet_path *p)
+{
+    if (!c || !s || !p) {
+        return false;
+    }
+    if (p->state == CNET_PS_ACTIVE) {
+        return true;
+    }
+    if (cnet_sess_select_lane_path(c, s, CNET_TX_LANE_RT) == p ||
+        cnet_sess_select_lane_path(c, s, CNET_TX_LANE_REL) == p ||
+        cnet_sess_select_lane_path(c, s, CNET_TX_LANE_BULK) == p) {
+        return true;
+    }
+    return srel_has_path_refs(s, p);
+}
+
+static void srel_send_sack(cnet_core *c, cnet_session *s, uint8_t ch, cnet_path *preferred)
+{
+    if (!c || !s || ch >= CNET_SREL_NUM_CH) {
+        return;
+    }
+    uint32_t ack_seq = (s->srel_rx_next[ch] == 1u) ? 0u : (s->srel_rx_next[ch] - 1u);
+    uint8_t buf[CNET_SACK_SIZE];
+    buf[0] = ch;
+    put_le32(buf + 1, ack_seq);
+
+    cnet_path *target = cnet_sess_select_lane_path(c, s, CNET_TX_LANE_RT);
+    if (!target || target->health == CNET_DOWN) {
+        target = (preferred && preferred->state != CNET_PS_IDLE && preferred->health != CNET_DOWN)
+            ? preferred : cnet_sess_active_path(c, s);
+    }
+    if (!target || target->state == CNET_PS_IDLE) {
+        s->srel_sack_dirty[ch] = true;
+        return;
+    }
+    cnet_status st = cnet_sess_send_on(c, s, target, CNET_T_SACK, CNET_QOS(CNET_QOS_RT, 0u),
+                                       buf, sizeof(buf));
+    if (st == CNET_OK) {
+        s->srel_sack_dirty[ch] = false;
+    } else {
+        s->srel_sack_dirty[ch] = true;
+    }
+}
+
+static void srel_free_acked(cnet_session *s, uint8_t ch, uint32_t ack_sseq)
+{
+    while (s->srel_tx_cnt[ch] > 0u) {
+        uint8_t idx = s->srel_tx_head[ch];
+        cnet_srel_slot *sl = &s->srel_tx[ch][idx];
+        if ((int32_t)(sl->sseq - ack_sseq) > 0) {
+            break;
+        }
+        cnet_blk_free(sl->blk);
+        memset(sl, 0, sizeof(*sl));
+        s->srel_tx_head[ch] = (uint8_t)((idx + 1u) % CNET_SREL_WIN);
+        s->srel_tx_cnt[ch]--;
+    }
+}
+
+static uint32_t srel_rto_for_path(const cnet_path *p, size_t frame_len)
+{
+    uint32_t rto = path_rto_ms(p, frame_len);
+    if (p && p->link && p->link->ops &&
+        (p->link->ops->caps.flags & CNET_LINKF_RELIABLE_ORDERED) != 0u) {
+        rto *= 2u;
+        if (rto < 250u) {
+            rto = 250u;
+        }
+    }
+    return rto;
+}
+
+static void srel_push_unacked(cnet_session *s, uint8_t ch, uint32_t sseq, uint8_t qos,
+                              cnet_path *target, uint32_t now_ms, cnet_blk *blk)
+{
+    uint8_t tail = (uint8_t)((s->srel_tx_head[ch] + s->srel_tx_cnt[ch]) % CNET_SREL_WIN);
+    cnet_srel_slot *sl = &s->srel_tx[ch][tail];
+    sl->sseq = sseq;
+    sl->qos = qos;
+    sl->sent_path_idx = target->index;
+    sl->sent_path_gen = target->gen;
+    sl->last_send_ms = now_ms;
+    sl->rto_due_ms = now_ms + srel_rto_for_path(target, (size_t)blk->len + CNET_HDR_SIZE + (target->enc ? CNET_TAG_SIZE : 0u));
+    sl->blk = blk;
+    s->srel_tx_cnt[ch]++;
+    s->srel_last_path_idx[ch] = (int16_t)target->index;
+    s->srel_last_path_gen[ch] = target->gen;
+}
+
+static uint32_t srel_alloc_seq(cnet_session *s, uint8_t ch)
+{
+    uint32_t seq = s->srel_tx_next[ch];
+    if (seq == 0u) {
+        seq = 1u;
+    }
+    uint32_t next = seq + 1u;
+    if (next == 0u) {
+        next = 1u;
+    }
+    s->srel_tx_next[ch] = next;
+    return seq;
+}
+
+void cnet_sess_replay_srel(cnet_core *c, cnet_session *s, uint8_t ch, uint32_t now_ms, bool force_all)
+{
+    if (!c || !s || ch >= CNET_SREL_NUM_CH || s->state != CNET_SS_READY || s->srel_tx_cnt[ch] == 0u) {
+        return;
+    }
+    uint8_t lane = (ch == CNET_SREL_CH_BULK) ? CNET_TX_LANE_BULK : CNET_TX_LANE_REL;
+    uint32_t guard_gen = s->gen;
+
+    for (uint8_t i = 0u; i < s->srel_tx_cnt[ch]; i++) {
+        if (s->state != CNET_SS_READY || s->gen != guard_gen) {
+            return;
+        }
+        uint8_t idx = (uint8_t)((s->srel_tx_head[ch] + i) % CNET_SREL_WIN);
+        cnet_srel_slot *sl = &s->srel_tx[ch][idx];
+        if (!sl->blk) {
+            continue;
+        }
+        size_t min_wire = (size_t)sl->blk->len + CNET_HDR_SIZE + CNET_TAG_SIZE;
+        cnet_path *target = select_lane_path_for_len(c, s, lane, min_wire);
+        if (!target || target->state == CNET_PS_IDLE) {
+            return;
+        }
+        bool path_changed = (sl->sent_path_idx != target->index || sl->sent_path_gen != target->gen);
+        bool rto_due = ((int32_t)(now_ms - sl->rto_due_ms) >= 0);
+        if (!force_all && !path_changed && !rto_due) {
+            continue;
+        }
+        if (force_all && !path_changed && (now_ms - sl->last_send_ms) < 20u) {
+            continue;
+        }
+        uint32_t saved_pgen = target->gen;
+        cnet_status st = cnet_path_send_raw(c, target, CNET_T_SREL, sl->qos,
+                                            sl->blk->data, sl->blk->len);
+        if (st == CNET_OK) {
+            sl->sent_path_idx = target->index;
+            sl->sent_path_gen = target->gen;
+            sl->last_send_ms = now_ms;
+            sl->rto_due_ms = now_ms + srel_rto_for_path(target, (size_t)sl->blk->len + CNET_HDR_SIZE + (target->enc ? CNET_TAG_SIZE : 0u));
+            s->srel_last_path_idx[ch] = (int16_t)target->index;
+            s->srel_last_path_gen[ch] = target->gen;
+        } else if (st == CNET_E_BUSY || st == CNET_E_TOO_BIG || target->gen != saved_pgen) {
+            break;
+        } else {
+            break;
+        }
+    }
+}
+
 void cnet_sess_attach_path(cnet_core *c, cnet_session *s, cnet_path *p, bool make_active)
 {
     if (!c || !s || !p || p->state == CNET_PS_IDLE) {
         return;
     }
     uint32_t now = cnet_pal_now_ms();
+    bool was_standby = (p->state == CNET_PS_STANDBY);
     p->session_idx = (int16_t)s->index;
-    p->last_rx_ms = now;
+    if (!was_standby) {
+        p->last_rx_ms = now;
+    }
     p->stable_since_ms = now;
 
     if (p->cand_idx >= 0 && p->cand_idx < CNET_MAX_CANDS) {
@@ -345,11 +637,21 @@ void cnet_sess_attach_path(cnet_core *c, cnet_session *s, cnet_path *p, bool mak
         }
         if (s->state == CNET_SS_READY) {
             cnet_dispatch_on_path_change(c, s);
+            for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+                cnet_sess_replay_srel(c, s, ch, now, false);
+            }
         }
         cnet_sess_flush_tx(c, s);
     } else {
         p->state = CNET_PS_STANDBY;
         p->standby_probe_ms = 5000u;
+        if (s->state == CNET_SS_READY) {
+            /* Measure standby RTT immediately so Phase 2 lane splitting has real data */
+            send_path_ping(c, s, p, now);
+            for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+                cnet_sess_replay_srel(c, s, ch, now, false);
+            }
+        }
     }
 }
 
@@ -508,6 +810,13 @@ void cnet_path_close(cnet_core *c, cnet_path *p, cnet_status reason, bool notify
             } else {
                 s->state = CNET_SS_GRACE;
             }
+        } else if (s->state == CNET_SS_READY) {
+            /* Under Phase 2 lane splitting, a closed standby may have carried RT or BULK */
+            cnet_dispatch_on_path_change(c, s);
+            for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+                cnet_sess_replay_srel(c, s, ch, now, false);
+            }
+            cnet_sess_flush_tx(c, s);
         }
         return;
     }
@@ -537,6 +846,11 @@ cnet_session *cnet_sess_alloc(cnet_core *c)
             s->gen = gen;
             s->active_path_idx = -1;
             s->next_call_id = 1u;
+            for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+                s->srel_tx_next[ch] = 1u;
+                s->srel_rx_next[ch] = 1u;
+                s->srel_last_path_idx[ch] = -1;
+            }
             cnet_sel_init(&s->sel);
             return s;
         }
@@ -762,10 +1076,20 @@ cnet_status cnet_path_send_raw(cnet_core *c, cnet_path *p, uint8_t type, uint8_t
     return st;
 }
 
-static cnet_path *resolve_tx_target(cnet_core *c, cnet_session *s, int16_t pin, uint32_t pin_gen, bool *dropped)
+static cnet_path *resolve_tx_target(cnet_core *c, cnet_session *s, uint8_t lane,
+                                    int16_t pin, uint32_t pin_gen, bool is_srel, bool *dropped)
 {
     if (dropped) {
         *dropped = false;
+    }
+    if (is_srel) {
+        if (pin >= 0 && pin < CNET_MAX_PATHS) {
+            cnet_path *p = &c->paths[pin];
+            if (p->state != CNET_PS_IDLE && p->gen == pin_gen && p->health != CNET_DOWN) {
+                return p;
+            }
+        }
+        return cnet_sess_select_lane_path(c, s, lane);
     }
     if (pin >= 0) {
         if (pin >= CNET_MAX_PATHS) {
@@ -783,7 +1107,7 @@ static cnet_path *resolve_tx_target(cnet_core *c, cnet_session *s, int16_t pin, 
         }
         return p;
     }
-    return cnet_sess_active_path(c, s);
+    return cnet_sess_select_lane_path(c, s, lane);
 }
 
 static void mark_call_sealed(cnet_session *s, cnet_path *target, uint16_t out_call_slot, size_t frame_len)
@@ -820,9 +1144,18 @@ static void fail_oversized_tx_item(cnet_core *c, cnet_session *s, cnet_path *tar
             }
         }
     } else if (it->type == CNET_T_REPLY && target && target->state != CNET_PS_IDLE) {
+        uint32_t rep_cid = it->call_id;
+        if (rep_cid == 0u && it->srel && it->blk->len > CNET_SREL_HDR_SIZE) {
+            cbor_r rr;
+            cnet_msg_reply tmp;
+            cbor_r_init(&rr, it->blk->data + CNET_SREL_HDR_SIZE, it->blk->len - CNET_SREL_HDR_SIZE);
+            if (cnet_wire_dec_reply(&rr, &tmp) == CNET_OK) {
+                rep_cid = tmp.call_id;
+            }
+        }
         static const uint8_t empty_arr[1] = {0x80u};
         cnet_msg_reply err_rep;
-        err_rep.call_id = it->call_id;
+        err_rep.call_id = rep_cid;
         err_rep.status = CNET_E_TOO_BIG;
         err_rep.results = empty_arr;
         err_rep.results_len = sizeof(empty_arr);
@@ -851,26 +1184,63 @@ static bool flush_one_from_lane(cnet_core *c, cnet_session *s, uint8_t lane_idx)
 {
     cnet_tx_lane *q = &s->lanes[lane_idx];
     uint64_t blocked_paths = 0u;
-    bool blocked_active = false;
+    bool blocked_unpinned = false;
 
     for (uint8_t pos = 0u; pos < q->len; ) {
         cnet_tx_item it = q->items[(q->head + pos) % CNET_TXQ_CAP];
         bool dropped = false;
-        cnet_path *target = resolve_tx_target(c, s, it.path_pin, it.path_pin_gen, &dropped);
+        cnet_path *target = resolve_tx_target(c, s, lane_idx, it.path_pin, it.path_pin_gen, it.srel, &dropped);
         if (dropped) {
             cnet_blk_free(it.blk);
             lane_remove_at(q, pos);
             continue;
         }
         if (!target) {
-            if (it.path_pin < 0) {
-                blocked_active = true;
+            if (it.path_pin < 0 || it.srel) {
+                blocked_unpinned = true;
             }
             pos++;
             continue;
         }
         uint64_t pbit = (target->index < 64u) ? ((uint64_t)1u << (unsigned)target->index) : 0u;
-        if ((it.path_pin < 0 && blocked_active) || (pbit != 0u && (blocked_paths & pbit) != 0u)) {
+        if (((it.path_pin < 0 || it.srel) && blocked_unpinned) ||
+            (pbit != 0u && (blocked_paths & pbit) != 0u)) {
+            pos++;
+            continue;
+        }
+
+        if (it.srel) {
+            uint8_t ch = (it.type == CNET_T_BULK) ? CNET_SREL_CH_BULK : CNET_SREL_CH_REL;
+            if (s->srel_tx_cnt[ch] >= CNET_SREL_WIN) {
+                break; /* preserve FIFO inside reliable channel */
+            }
+            uint32_t sseq = s->srel_tx_next[ch] ? s->srel_tx_next[ch] : 1u;
+            put_le32(it.blk->data, sseq);
+            uint32_t saved_gen = target->gen;
+            cnet_status st = cnet_path_send_raw(c, target, CNET_T_SREL, it.qos,
+                                                it.blk->data, it.blk->len);
+            if (st == CNET_OK) {
+                (void)srel_alloc_seq(s, ch);
+                srel_push_unacked(s, ch, sseq, it.qos, target, cnet_pal_now_ms(), it.blk);
+                lane_remove_at(q, pos);
+                return true;
+            }
+            if (st == CNET_E_TOO_BIG) {
+                fail_oversized_tx_item(c, s, target, &it);
+                cnet_blk_free(it.blk);
+                lane_remove_at(q, pos);
+                continue;
+            }
+            if (st == CNET_E_BUSY) {
+                blocked_unpinned = true;
+                blocked_paths |= pbit;
+                pos++;
+                continue;
+            }
+            if (target->gen != saved_gen) {
+                return false;
+            }
+            blocked_paths |= pbit;
             pos++;
             continue;
         }
@@ -895,13 +1265,13 @@ static bool flush_one_from_lane(cnet_core *c, cnet_session *s, uint8_t lane_idx)
         }
         if (st == CNET_E_BUSY) {
             if (it.path_pin < 0) {
-                blocked_active = true;
+                blocked_unpinned = true;
             }
             blocked_paths |= pbit;
             pos++;
             continue;
         }
-        /* Path failed & was closed by cnet_path_send_raw: keep unpinned item for new active path */
+        /* Path failed & was closed by cnet_path_send_raw: keep unpinned item for new path */
         if (it.path_pin >= 0 || target->gen != saved_gen) {
             if (it.path_pin >= 0) {
                 cnet_blk_free(it.blk);
@@ -983,20 +1353,90 @@ static cnet_status sess_send_internal(cnet_core *c, cnet_session *s, cnet_path *
 
     uint8_t lane = (uint8_t)((qos >> 6) & 3u);
     cnet_tx_lane *q = &s->lanes[lane];
+    uint8_t srel_ch = 0u;
+    bool use_srel = srel_ch_for_type(s, pin != NULL, type, qos, len, &srel_ch);
+
+    cnet_path *target = NULL;
+    if (use_srel) {
+        target = (pin && pin->state != CNET_PS_IDLE && pin->health != CNET_DOWN)
+            ? pin : cnet_sess_select_lane_path(c, s, lane);
+    } else {
+        target = pin ? pin : cnet_sess_select_lane_path(c, s, lane);
+    }
 
     bool higher_busy = false;
-    if (!pin) {
+    if (!pin || use_srel) {
         for (uint8_t li = 0u; li < lane; li++) {
             if (s->lanes[li].len > 0u) {
-                higher_busy = true;
-                break;
+                cnet_path *ht = cnet_sess_select_lane_path(c, s, li);
+                if (!ht || !target || ht == target) {
+                    higher_busy = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (use_srel) {
+        cnet_blk *blk = (cnet_pool_available() > (size_t)CNET_RESERVED_CTRL_BLKS + 1u)
+            ? cnet_blk_alloc() : NULL;
+        if (!blk) {
+            if (type == CNET_T_REPLY) {
+                use_srel = false; /* fall back to direct send rather than dropping a reply */
+            } else {
+                return CNET_E_BUSY;
+            }
+        } else {
+            size_t total_len = (size_t)CNET_SREL_HDR_SIZE + len;
+            memset(blk->data, 0, 4u);
+            blk->data[4] = type;
+            if (len > 0u) {
+                memcpy(blk->data + CNET_SREL_HDR_SIZE, payload, len);
+            }
+            blk->len = (uint16_t)total_len;
+
+            if (q->len == 0u && !higher_busy && s->srel_tx_cnt[srel_ch] < CNET_SREL_WIN &&
+                target && target->state != CNET_PS_IDLE) {
+                uint32_t sseq = s->srel_tx_next[srel_ch] ? s->srel_tx_next[srel_ch] : 1u;
+                put_le32(blk->data, sseq);
+                cnet_status st = cnet_path_send_raw(c, target, CNET_T_SREL, qos, blk->data, total_len);
+                if (st == CNET_OK) {
+                    (void)srel_alloc_seq(s, srel_ch);
+                    srel_push_unacked(s, srel_ch, sseq, qos, target, cnet_pal_now_ms(), blk);
+                    return CNET_OK;
+                }
+                if (st == CNET_E_TOO_BIG) {
+                    cnet_blk_free(blk);
+                    return CNET_E_TOO_BIG;
+                }
+            }
+
+            if (q->len == CNET_TXQ_CAP) {
+                cnet_blk_free(blk);
+                if (type == CNET_T_REPLY) {
+                    use_srel = false;
+                } else {
+                    return CNET_E_BUSY;
+                }
+            } else {
+                cnet_tx_item *it = &q->items[q->tail];
+                it->type = type;
+                it->qos = qos;
+                it->srel = true;
+                it->path_pin = pin ? (int16_t)pin->index : -1;
+                it->path_pin_gen = pin ? pin->gen : 0u;
+                it->call_id = call_id;
+                it->out_call_slot = out_call_slot;
+                it->blk = blk;
+                q->tail = (uint8_t)((q->tail + 1u) % CNET_TXQ_CAP);
+                q->len++;
+                return CNET_OK;
             }
         }
     }
 
     /* Fast zero-block path when queue order permits and target is writable */
     if (q->len == 0u && !higher_busy) {
-        cnet_path *target = pin ? pin : cnet_sess_active_path(c, s);
         if (target && target->state != CNET_PS_IDLE) {
             cnet_status st = cnet_path_send_raw(c, target, type, qos, payload, len);
             if (st == CNET_OK) {
@@ -1043,6 +1483,7 @@ static cnet_status sess_send_internal(cnet_core *c, cnet_session *s, cnet_path *
     cnet_tx_item *it = &q->items[q->tail];
     it->type = type;
     it->qos = qos;
+    it->srel = false;
     it->path_pin = pin ? (int16_t)pin->index : -1;
     it->path_pin_gen = pin ? pin->gen : 0u;
     it->call_id = call_id;
@@ -1077,13 +1518,13 @@ cnet_status cnet_sess_send_call(cnet_core *c, cnet_session *s, cnet_path *pin, u
 
 /* ---- RX handling ---- */
 
-static cnet_status handle_ready_frame(cnet_core *c, cnet_session *s, cnet_path *p,
-                                      const cnet_hdr *h, const uint8_t *payload, size_t len)
+static cnet_status dispatch_ready_inner(cnet_core *c, cnet_session *s, cnet_path *p,
+                                        uint8_t type, const uint8_t *payload, size_t len)
 {
     cbor_r r;
     cbor_r_init(&r, payload, len);
 
-    switch (h->type) {
+    switch (type) {
     case CNET_T_CALL: {
         cnet_msg_call mc;
         cnet_status st = cnet_wire_dec_call(&r, &mc);
@@ -1136,6 +1577,11 @@ static cnet_status handle_ready_frame(cnet_core *c, cnet_session *s, cnet_path *
     }
     case CNET_T_UPDATE:
         return cnet_hs_on_update(c, s, &r);
+    case CNET_T_BULK:
+        if (c->bulk_cb) {
+            c->bulk_cb(c->bulk_user, s, payload, len);
+        }
+        return CNET_OK;
     case CNET_T_PATH_CTRL: {
         cnet_msg_path_ctrl mc;
         cnet_status st = cnet_wire_dec_path_ctrl(&r, &mc);
@@ -1176,6 +1622,84 @@ static cnet_status handle_ready_frame(cnet_core *c, cnet_session *s, cnet_path *
     default:
         return CNET_E_PROTO;
     }
+}
+
+static cnet_status handle_ready_frame(cnet_core *c, cnet_session *s, cnet_path *p,
+                                      const cnet_hdr *h, const uint8_t *payload, size_t len)
+{
+    if (h->type == CNET_T_SREL) {
+        if (len < CNET_SREL_HDR_SIZE) {
+            return CNET_E_PROTO;
+        }
+        uint8_t lane = (uint8_t)((h->qos >> 6) & 3u);
+        uint8_t ch = 0u;
+        if (lane == CNET_QOS_REL) {
+            ch = CNET_SREL_CH_REL;
+        } else if (lane == CNET_QOS_BULK) {
+            ch = CNET_SREL_CH_BULK;
+        } else {
+            return CNET_E_PROTO;
+        }
+        uint32_t sseq = get_le32(payload);
+        uint8_t inner_type = payload[4];
+        if (sseq == 0u) {
+            return CNET_E_PROTO;
+        }
+        if (ch == CNET_SREL_CH_BULK) {
+            if (inner_type != CNET_T_BULK) {
+                return CNET_E_PROTO;
+            }
+        } else if (inner_type != CNET_T_UPDATE && inner_type != CNET_T_OFFER_ACK &&
+                   inner_type != CNET_T_REPLY) {
+            return CNET_E_PROTO;
+        }
+        uint32_t expect = s->srel_rx_next[ch] ? s->srel_rx_next[ch] : 1u;
+        int32_t d = (int32_t)(sseq - expect);
+        if (d != 0) {
+            /* Duplicate (d < 0) or out-of-order gap (d > 0): send cumulative SACK(rx_next - 1) */
+            srel_send_sack(c, s, ch, p);
+            return CNET_OK;
+        }
+        uint32_t next = expect + 1u;
+        s->srel_rx_next[ch] = next ? next : 1u;
+        uint32_t guard_gen = s->gen;
+        cnet_status dst = dispatch_ready_inner(c, s, p, inner_type,
+                                               payload + CNET_SREL_HDR_SIZE,
+                                               len - CNET_SREL_HDR_SIZE);
+        if (dst == CNET_OK && s->state != CNET_SS_FREE && s->gen == guard_gen) {
+            srel_send_sack(c, s, ch, p);
+        }
+        return dst;
+    }
+
+    if (h->type == CNET_T_SACK) {
+        if (len != CNET_SACK_SIZE) {
+            return CNET_E_PROTO;
+        }
+        uint8_t ch = payload[0];
+        if (ch >= CNET_SREL_NUM_CH) {
+            return CNET_E_PROTO;
+        }
+        uint32_t ack_sseq = get_le32(payload + 1);
+        uint32_t tx_next = s->srel_tx_next[ch] ? s->srel_tx_next[ch] : 1u;
+        if (tx_next == 1u) {
+            return (ack_sseq == 0u) ? CNET_OK : CNET_E_PROTO;
+        }
+        if ((int32_t)(ack_sseq - (tx_next - 1u)) > 0) {
+            return CNET_E_PROTO;
+        }
+        srel_free_acked(s, ch, ack_sseq);
+        if (s->srel_tx_cnt[ch] > 0u) {
+            uint8_t head = s->srel_tx_head[ch];
+            if (ack_sseq == s->srel_tx[ch][head].sseq - 1u) {
+                cnet_sess_replay_srel(c, s, ch, cnet_pal_now_ms(), true);
+            }
+        }
+        cnet_sess_flush_tx(c, s);
+        return CNET_OK;
+    }
+
+    return dispatch_ready_inner(c, s, p, h->type, payload, len);
 }
 
 static bool replay_check_and_compute_ctr(const cnet_path *p, uint16_t seq, uint64_t *ctr_out)
@@ -1562,6 +2086,16 @@ void cnet_sess_close(cnet_core *c, cnet_session *s, cnet_status reason, bool not
         q->tail = 0u;
     }
 
+    for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+        while (s->srel_tx_cnt[ch] > 0u) {
+            uint8_t idx = s->srel_tx_head[ch];
+            cnet_blk_free(s->srel_tx[ch][idx].blk);
+            s->srel_tx[ch][idx].blk = NULL;
+            s->srel_tx_head[ch] = (uint8_t)((idx + 1u) % CNET_SREL_WIN);
+            s->srel_tx_cnt[ch]--;
+        }
+    }
+
     if ((prev_state == CNET_SS_OFFERING || prev_state == CNET_SS_READY || prev_state == CNET_SS_GRACE) &&
         !s->hold_released) {
         cnet_plugins_notify_peer_lost(c, s_idx, s->peer_name);
@@ -1585,6 +2119,11 @@ void cnet_sess_close(cnet_core *c, cnet_session *s, cnet_status reason, bool not
     s->index = s_idx;
     s->gen = next_gen;
     s->active_path_idx = -1;
+    for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+        s->srel_tx_next[ch] = 1u;
+        s->srel_rx_next[ch] = 1u;
+        s->srel_last_path_idx[ch] = -1;
+    }
     cnet_sel_init(&s->sel);
     s->state = CNET_SS_FREE;
 }
@@ -1641,12 +2180,13 @@ void cnet_sess_tick(cnet_core *c, cnet_session *s, uint32_t now_ms)
                 probe_ms = c->cfg.keepalive_ms;
                 dead_ms = c->cfg.keepalive_ms * CNET_MISSED_PONGS_MAX;
             }
-            if (p->state == CNET_PS_STANDBY && p->health == CNET_GOOD) {
+            bool active_traffic = cnet_sess_path_carries_traffic(c, s, p);
+            if (p->state == CNET_PS_STANDBY && p->health == CNET_GOOD && !active_traffic) {
                 probe_ms = p->standby_probe_ms ? p->standby_probe_ms : 5000u;
             }
 
             uint32_t idle = now_ms - p->last_rx_ms;
-            if (p->state == CNET_PS_ACTIVE && idle >= dead_ms) {
+            if ((p->state == CNET_PS_ACTIVE || active_traffic) && idle >= dead_ms) {
                 cnet_path_close(c, p, CNET_E_PEERLOST, false);
                 if (s->state == CNET_SS_FREE || s->gen != guard_gen) {
                     return;
@@ -1700,6 +2240,21 @@ void cnet_sess_tick(cnet_core *c, cnet_session *s, uint32_t now_ms)
             s->ctrl_due_ms = now_ms + path_rto_ms(act, 32u);
         } else {
             s->ctrl_pending = false;
+        }
+    }
+
+    /* Flush dirty SACKs and replay timed-out / migrated SREL frames */
+    if (s->state == CNET_SS_READY) {
+        for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+            if (s->srel_sack_dirty[ch]) {
+                srel_send_sack(c, s, ch, NULL);
+            }
+            if (s->srel_tx_cnt[ch] > 0u) {
+                cnet_sess_replay_srel(c, s, ch, now_ms, false);
+                if (s->state == CNET_SS_FREE || s->gen != guard_gen) {
+                    return;
+                }
+            }
         }
     }
 
@@ -1760,17 +2315,17 @@ void cnet_sess_tick(cnet_core *c, cnet_session *s, uint32_t now_ms)
                 }
                 continue;
             }
-            cnet_path *act = cnet_sess_active_path(c, s);
-            if (act && act->link && act->link->ops &&
-                (act->link->ops->caps.flags & CNET_LINKF_RELIABLE_ORDERED) == 0u &&
+            cnet_path *call_p = cnet_sess_select_lane_path(c, s, oc->urgent ? CNET_TX_LANE_RT : CNET_TX_LANE_REL);
+            if (call_p && call_p->link && call_p->link->ops &&
+                (call_p->link->ops->caps.flags & CNET_LINKF_RELIABLE_ORDERED) == 0u &&
                 oc->retx_blk && oc->sealed_once && (int32_t)(now_ms - oc->rto_due_ms) >= 0) {
-                uint32_t rto = path_rto_ms(act, oc->retx_blk->len);
+                uint32_t rto = path_rto_ms(call_p, oc->retx_blk->len);
                 if (oc->acked) {
                     rto *= 2u;
                 }
                 oc->sent_ms = 0u; /* never sample RTT from a retransmit */
                 oc->rto_due_ms = now_ms + rto;
-                (void)cnet_sess_send_call(c, s, NULL, CNET_QOS(CNET_QOS_REL, 0u),
+                (void)cnet_sess_send_call(c, s, NULL, CNET_QOS(oc->urgent ? CNET_QOS_RT : CNET_QOS_REL, 0u),
                                           oc->call_id, (uint16_t)i,
                                           oc->retx_blk->data, oc->retx_blk->len);
             }

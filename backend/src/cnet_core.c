@@ -260,9 +260,20 @@ cnet_status cnet_core_init(cnet_core *c, const cnet_config *cfg)
 
     cnet_abil_table_init(&c->abil);
     cnet_host_fill(c);
+    if (!c->cfg.disable_lane_split && c->cfg.cfg_get) {
+        const char *sp = c->cfg.cfg_get(c->cfg.cfg_user, "multipath.split");
+        if (sp && (strcmp(sp, "0") == 0 || strcmp(sp, "false") == 0 || strcmp(sp, "off") == 0)) {
+            c->cfg.disable_lane_split = true;
+        }
+    }
     for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
         c->sessions[i].index = (uint16_t)i;
         c->sessions[i].active_path_idx = -1;
+        for (uint8_t ch = 0u; ch < CNET_SREL_NUM_CH; ch++) {
+            c->sessions[i].srel_tx_next[ch] = 1u;
+            c->sessions[i].srel_rx_next[ch] = 1u;
+            c->sessions[i].srel_last_path_idx[ch] = -1;
+        }
         cnet_sel_init(&c->sessions[i].sel);
     }
     for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
@@ -453,6 +464,28 @@ void cnet_core_set_event_sink(cnet_core *c, cnet_event_cb cb, void *user)
         c->ev_cb = cb;
         c->ev_user = user;
     }
+}
+
+void cnet_core_set_bulk_sink(cnet_core *c, cnet_bulk_cb cb, void *user)
+{
+    if (c) {
+        c->bulk_cb = cb;
+        c->bulk_user = user;
+    }
+}
+
+cnet_status cnet_core_send_bulk(cnet_core *c, cnet_session *s, const uint8_t *data, size_t len)
+{
+    if (!c || !s || (len > 0u && !data)) {
+        return CNET_E_INVAL;
+    }
+    if (s->state != CNET_SS_READY) {
+        return CNET_E_STATE;
+    }
+    if (len + CNET_SREL_HDR_SIZE > CNET_MAX_PAYLOAD) {
+        return CNET_E_OVERFLOW;
+    }
+    return cnet_sess_send(c, s, CNET_T_BULK, CNET_QOS(CNET_QOS_BULK, 0u), data, len);
 }
 
 cnet_session *cnet_core_find_session(cnet_core *c, const char *peer_name)

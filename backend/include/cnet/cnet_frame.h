@@ -18,6 +18,8 @@ typedef enum {
     CNET_T_PATH_BIND_REJECT = 0x0D, CNET_T_CALL_ACK         = 0x0E,
     CNET_T_CALL             = 0x10, CNET_T_REPLY            = 0x11,
     CNET_T_EVENT            = 0x12, CNET_T_CANCEL           = 0x13,
+    CNET_T_SREL             = 0x14, CNET_T_SACK             = 0x15,
+    CNET_T_BULK             = 0x16,
     CNET_T_PING             = 0x20, CNET_T_PONG             = 0x21,
     CNET_T_WHO              = 0x22, CNET_T_HERE             = 0x23,
     CNET_T_CLOSE            = 0x30,
@@ -29,6 +31,9 @@ typedef enum {
 #define CNET_FLAG_MORE      0x04u   /* reserved in v0.1 */
 #define CNET_FLAG_ACK_REQ   0x08u   /* reserved in v0.1 */
 #define CNET_FLAGS_KNOWN    0x0Fu   /* bits above this MUST be zero */
+
+#define CNET_SREL_HDR_SIZE  5u      /* [sseq:u32 LE][inner_type:u8] */
+#define CNET_SACK_SIZE      5u      /* [ch:u8][ack_sseq:u32 LE] */
 
 #define CNET_QOS_RT         0u
 #define CNET_QOS_REL        1u

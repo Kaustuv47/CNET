@@ -99,7 +99,10 @@ static void tap_cb(void *u, bool from_a, const uint8_t *frame, size_t n)
         memcpy(tf->b_frames[tf->n_b], frame, n);
         tf->b_lens[tf->n_b++] = n;
     }
-    if (n >= CNET_HDR_SIZE && frame[1] == CNET_T_REPLY) {
+    if (n >= CNET_HDR_SIZE &&
+        (frame[1] == CNET_T_REPLY ||
+         (frame[1] == CNET_T_SREL && (frame[2] & CNET_FLAG_ENC) == 0u &&
+          n >= CNET_HDR_SIZE + CNET_SREL_HDR_SIZE && frame[CNET_HDR_SIZE + 4u] == CNET_T_REPLY))) {
         tf->reply_count++;
     }
 }

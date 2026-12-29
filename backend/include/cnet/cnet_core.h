@@ -26,6 +26,7 @@ typedef struct cnet_config {
     uint32_t hold_ms;                            /* 0 => CNET_HOLD_MS */
     uint32_t session_ms;                         /* 0 => CNET_SESSION_MS */
     uint8_t  max_power_units;                    /* 0 => 255 (unlimited) */
+    bool     disable_lane_split;                 /* false => Phase 2 per-lane path splitting enabled */
     const cnet_export_rule *export_rules;
     size_t   n_export_rules;
     bool     dev_export_all;                     /* with auth none: export every ability (bench only) */
@@ -110,6 +111,7 @@ typedef struct cnet_event {
 
 typedef void (*cnet_event_cb)(void *user, const cnet_session *s, uint16_t aid, uint16_t inst, uint8_t ev_id,
                               const uint8_t *fields_cbor, size_t n, uint64_t ts_us);
+typedef void (*cnet_bulk_cb)(void *user, const cnet_session *s, const uint8_t *data, size_t n);
 
 struct cnet_core {
     cnet_config       cfg;
@@ -136,6 +138,8 @@ struct cnet_core {
     cnet_host         host_app;
     cnet_event_cb     ev_cb;
     void             *ev_user;
+    cnet_bulk_cb      bulk_cb;
+    void             *bulk_user;
     uint16_t          next_sid;
     uint32_t          next_epoch;
     uint8_t           tx_scratch[CNET_MAX_FRAME];
@@ -152,6 +156,8 @@ void        cnet_core_deinit(cnet_core *c);
 
 cnet_status cnet_core_run_on_core(cnet_core *c, void (*fn)(void *), void *user);
 void        cnet_core_set_event_sink(cnet_core *c, cnet_event_cb cb, void *user);
+void        cnet_core_set_bulk_sink(cnet_core *c, cnet_bulk_cb cb, void *user);
+cnet_status cnet_core_send_bulk(cnet_core *c, cnet_session *s, const uint8_t *data, size_t len);
 
 /* ---- calls (core thread) ---- */
 cnet_session *cnet_core_find_session(cnet_core *c, const char *peer_name);

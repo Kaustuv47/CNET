@@ -24,7 +24,7 @@ static void test_transcript_payloads_reencode(void)
     cnet_msg_hello hi;
     cbor_r_init(&r, p, plen);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_hello(&r, &hi, false));
-    TEST_ASSERT_EQUAL_UINT8(5, hi.proto_ver);
+    TEST_ASSERT_EQUAL_UINT8(6, hi.proto_ver);
     TEST_ASSERT_EQUAL_STRING("mac-dev", hi.name);
     TEST_ASSERT_EQUAL_UINT8(CNET_PROFILE_ID_FULL, hi.profile);
     TEST_ASSERT_EQUAL_UINT16(16384, hi.max_frame);

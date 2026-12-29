@@ -13,8 +13,8 @@
 #endif
 
 /* ---------- protocol constants (do not change without a version bump) ---------- */
-#define CNET_PROTO_VERSION     5
-#define CNET_WIRE_VERSION      2
+#define CNET_PROTO_VERSION     6
+#define CNET_WIRE_VERSION      3
 #define CNET_ABI_VERSION       6
 
 #define CNET_NODE_ID_LEN       8
@@ -82,6 +82,9 @@
 #endif
 #ifndef CNET_MAX_LAST_MUT
 #define CNET_MAX_LAST_MUT         16u     /* per-(aid, instance) last_mut entries per session */
+#endif
+#ifndef CNET_SREL_NUM_CH
+#define CNET_SREL_NUM_CH          2u      /* ch 0 = REL (lane 1), ch 1 = BULK (lane 2) */
 #endif
 
 /* ---------- per-profile limits ---------- */
@@ -153,6 +156,9 @@
 #  ifndef CNET_BLK_COUNT
 #    define CNET_BLK_COUNT             16
 #  endif
+#  ifndef CNET_SREL_WIN
+#    define CNET_SREL_WIN              2u      /* unacked SREL frames per reliable channel */
+#  endif
 #  ifndef CNET_KEEP_PEER_DESC
 #    define CNET_KEEP_PEER_DESC        0       /* LITE does not store raw peer descriptors */
 #  endif
@@ -223,6 +229,9 @@
 #  endif
 #  ifndef CNET_BLK_COUNT
 #    define CNET_BLK_COUNT             256
+#  endif
+#  ifndef CNET_SREL_WIN
+#    define CNET_SREL_WIN              16u     /* unacked SREL frames per reliable channel */
 #  endif
 #  ifndef CNET_KEEP_PEER_DESC
 #    define CNET_KEEP_PEER_DESC        1

@@ -962,8 +962,14 @@ void cnet_dispatch_on_path_change(cnet_core *c, cnet_session *s)
     size_t n = 0u;
     for (size_t i = 0u; i < CNET_MAX_CALLS; i++) {
         cnet_call_out *oc = &s->out_calls[i];
-        if (oc->used && oc->retx_blk && oc->sealed_once && oc->sent_path_idx != act->index) {
-            order[n++] = i;
+        if (oc->used && oc->retx_blk && oc->sealed_once) {
+            cnet_path *lt = cnet_sess_select_lane_path(c, s, oc->urgent ? CNET_TX_LANE_RT : CNET_TX_LANE_REL);
+            if (!lt) {
+                lt = act;
+            }
+            if (oc->sent_path_idx != lt->index || oc->sent_path_gen != lt->gen) {
+                order[n++] = i;
+            }
         }
     }
     for (size_t i = 1u; i < n; i++) {
@@ -978,7 +984,7 @@ void cnet_dispatch_on_path_change(cnet_core *c, cnet_session *s)
     for (size_t k = 0u; k < n; k++) {
         cnet_call_out *oc = &s->out_calls[order[k]];
         oc->sent_ms = 0u; /* never sample RTT from a retransmit */
-        cnet_status st = cnet_sess_send_call(c, s, NULL, CNET_QOS(CNET_QOS_REL, 0u),
+        cnet_status st = cnet_sess_send_call(c, s, NULL, CNET_QOS(oc->urgent ? CNET_QOS_RT : CNET_QOS_REL, 0u),
                                              oc->call_id, (uint16_t)order[k],
                                              oc->retx_blk->data, oc->retx_blk->len);
         if (st == CNET_E_TOO_BIG) {
@@ -1131,6 +1137,7 @@ cnet_status cnet_core_call_ex(cnet_core *c, cnet_session *s, uint16_t aid, uint1
     memset(oc, 0, sizeof(*oc));
     oc->used = true;
     oc->mutating = mutating;
+    oc->urgent = urgent;
     oc->aid = aid;
     oc->inst = inst;
     oc->op_id = op_id;

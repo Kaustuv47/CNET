@@ -34,6 +34,9 @@ bool cnet_ftype_valid(uint8_t type)
     case CNET_T_REPLY:
     case CNET_T_EVENT:
     case CNET_T_CANCEL:
+    case CNET_T_SREL:
+    case CNET_T_SACK:
+    case CNET_T_BULK:
     case CNET_T_PING:
     case CNET_T_PONG:
     case CNET_T_WHO:

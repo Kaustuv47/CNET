@@ -48,6 +48,7 @@ typedef void (*cnet_call_cb)(void *user, cnet_status st, const uint8_t *results_
 typedef struct cnet_call_out {
     bool         used;
     bool         mutating;
+    bool         urgent;
     bool         sealed_once;
     bool         acked;
     uint16_t     aid;
@@ -105,16 +106,30 @@ typedef struct cnet_sent_inst {
 #define CNET_TX_LANE_EVT  3u
 #define CNET_TX_NUM_LANES 4u
 
+#define CNET_SREL_CH_REL  0u
+#define CNET_SREL_CH_BULK 1u
+
 #ifdef CNET_PROFILE_LITE
 #  define CNET_TXQ_CAP 4u
 #else
 #  define CNET_TXQ_CAP 16u
 #endif
 
+typedef struct cnet_srel_slot {
+    uint32_t  sseq;
+    uint16_t  sent_path_idx;
+    uint32_t  sent_path_gen;
+    uint32_t  last_send_ms;
+    uint32_t  rto_due_ms;
+    uint8_t   qos;
+    cnet_blk *blk;              /* full CNET_T_SREL payload: [sseq:4][inner_type:1][inner...] */
+} cnet_srel_slot;
+
 typedef struct cnet_tx_item {
     uint8_t   type;
     uint8_t   qos;
-    int16_t   path_pin;         /* -1 = active path; >= 0 = pinned path index */
+    bool      srel;             /* true => blk holds [0,0,0,0][inner_type][inner...], path_pin is hint only */
+    int16_t   path_pin;         /* -1 = lane-selected path; >= 0 = pinned (or hint if srel) path index */
     uint32_t  path_pin_gen;
     uint32_t  call_id;
     uint16_t  out_call_slot;    /* 0xFFFF = not tied to out_calls */
@@ -265,6 +280,16 @@ typedef struct cnet_session {
     uint8_t         lane1_burst;
     uint32_t        missed_events;
 
+    /* session-level reliable replay rings (non-CALL REL & BULK) */
+    cnet_srel_slot  srel_tx[CNET_SREL_NUM_CH][CNET_SREL_WIN];
+    uint8_t         srel_tx_head[CNET_SREL_NUM_CH];
+    uint8_t         srel_tx_cnt[CNET_SREL_NUM_CH];
+    uint32_t        srel_tx_next[CNET_SREL_NUM_CH];
+    uint32_t        srel_rx_next[CNET_SREL_NUM_CH];
+    bool            srel_sack_dirty[CNET_SREL_NUM_CH];
+    int16_t         srel_last_path_idx[CNET_SREL_NUM_CH];
+    uint32_t        srel_last_path_gen[CNET_SREL_NUM_CH];
+
     /* duplicate node_id detection */
     uint32_t        dup_epoch_times[3];
     uint8_t         dup_epoch_cnt;
@@ -293,6 +318,9 @@ cnet_session *cnet_sess_find_by_name(cnet_core *c, const char *peer_name);
 cnet_session *cnet_sess_find_by_id(cnet_core *c, const uint8_t peer_id[CNET_NODE_ID_LEN]);
 void          cnet_sess_attach_path(cnet_core *c, cnet_session *s, cnet_path *p, bool make_active);
 void          cnet_sess_reconcile_paths(cnet_core *c, cnet_session *s, uint32_t now_ms);
+cnet_path    *cnet_sess_select_lane_path(cnet_core *c, const cnet_session *s, uint8_t lane);
+bool          cnet_sess_path_carries_traffic(cnet_core *c, const cnet_session *s, const cnet_path *p);
+void          cnet_sess_replay_srel(cnet_core *c, cnet_session *s, uint8_t ch, uint32_t now_ms, bool force_all);
 void          cnet_sess_flush_tx(cnet_core *c, cnet_session *s);
 
 /* ---- framing ---- */
