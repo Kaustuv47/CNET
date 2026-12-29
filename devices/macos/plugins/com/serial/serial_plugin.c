@@ -761,7 +761,7 @@ static const cnet_link_ops s_serial_link_ops = {
     sizeof(cnet_link_ops),
     "serial",
     {
-        .base_pref = 200u,
+        .base_pref = 180u,
         .standby_mode = CNET_STBY_HOT,
         .cost_tier = 0u,
         .flags = CNET_LINKF_RELIABLE_ORDERED,
