@@ -8,6 +8,7 @@ idf_component_register(
         "../../../../backend/src/cnet_frame.c"
         "../../../../backend/src/cnet_host_impl.c"
         "../../../../backend/src/cnet_hs.c"
+        "../../../../backend/src/cnet_path_sel.c"
         "../../../../backend/src/cnet_plugin_host.c"
         "../../../../backend/src/cnet_pool.c"
         "../../../../backend/src/cnet_session.c"

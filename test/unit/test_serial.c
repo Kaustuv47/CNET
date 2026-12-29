@@ -235,6 +235,12 @@ static void mock_disconnect(void *conn)
     (void)conn;
 }
 
+static size_t mock_writable(void *conn)
+{
+    (void)conn;
+    return CNET_MAX_FRAME;
+}
+
 static uint16_t mock_max_chunk(void *conn)
 {
     (void)conn;
@@ -244,9 +250,21 @@ static uint16_t mock_max_chunk(void *conn)
 static const cnet_link_ops s_mock_ops = {
     sizeof(cnet_link_ops),
     "serial",
+    {
+        .base_pref = 200u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 0u,
+        .power_units = 0u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     mock_open,
     mock_close,
     mock_connect,
+    mock_writable,
     mock_send,
     mock_disconnect,
     mock_max_chunk

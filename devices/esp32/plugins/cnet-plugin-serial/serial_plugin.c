@@ -485,6 +485,24 @@ static void serial_op_disconnect(void *conn)
     xSemaphoreGive(st->mtx);
 }
 
+static size_t serial_op_writable(void *conn)
+{
+    esp_serial_state *st = (esp_serial_state *)conn;
+    if (!st || !st->mtx) {
+        return 0u;
+    }
+    size_t avail = 0u;
+    xSemaphoreTake(st->mtx, portMAX_DELAY);
+    if (st->driver_installed && st->link_st.up && !st->want_core_reset && st->tx_len < ESP_SER_TX_CAP) {
+        size_t free_b = ESP_SER_TX_CAP - st->tx_len;
+        if (free_b > 64u) {
+            avail = free_b - (free_b / 16u) - 32u;
+        }
+    }
+    xSemaphoreGive(st->mtx);
+    return avail;
+}
+
 static uint16_t serial_op_max_chunk(void *conn)
 {
     (void)conn;
@@ -494,9 +512,26 @@ static uint16_t serial_op_max_chunk(void *conn)
 static const cnet_link_ops s_esp_serial_ops = {
     sizeof(cnet_link_ops),
     "serial",
+    {
+        .base_pref = 200u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 0u,
+        .power_units = 0u,
+        .dial_delay_ms = 0u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = 0u,
+        .bw_kbps = 115u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     serial_op_open,
     serial_op_close,
     serial_op_connect,
+    serial_op_writable,
     serial_op_send,
     serial_op_disconnect,
     serial_op_max_chunk

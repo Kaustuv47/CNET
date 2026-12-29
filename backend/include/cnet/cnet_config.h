@@ -13,9 +13,9 @@
 #endif
 
 /* ---------- protocol constants (do not change without a version bump) ---------- */
-#define CNET_PROTO_VERSION     4
-#define CNET_WIRE_VERSION      1
-#define CNET_ABI_VERSION       4
+#define CNET_PROTO_VERSION     5
+#define CNET_WIRE_VERSION      2
+#define CNET_ABI_VERSION       5
 
 #define CNET_NODE_ID_LEN       8
 #define CNET_NONCE_LEN         16
@@ -67,6 +67,21 @@
 #ifndef CNET_TICK_MS
 #define CNET_TICK_MS              50u     /* session housekeeping period */
 #endif
+#ifndef CNET_HOLD_MS
+#define CNET_HOLD_MS              5000u   /* safety hold expiry after last auth RX */
+#endif
+#ifndef CNET_SESSION_MS
+#define CNET_SESSION_MS           30000u  /* session expiry after last auth RX (> HOLD_MS) */
+#endif
+#ifndef CNET_RESERVED_CTRL_BLKS
+#define CNET_RESERVED_CTRL_BLKS   2u      /* pool blocks reserved exclusively for Lane 0 / control */
+#endif
+#ifndef CNET_CW_BITS
+#define CNET_CW_BITS              64u     /* sliding call_id dedup/cancel window bits */
+#endif
+#ifndef CNET_MAX_LAST_MUT
+#define CNET_MAX_LAST_MUT         16u     /* per-(aid, instance) last_mut entries per session */
+#endif
 
 /* ---------- per-profile limits ---------- */
 #ifdef CNET_PROFILE_LITE
@@ -99,7 +114,28 @@
 #    define CNET_MAX_PLUGINS           8
 #  endif
 #  ifndef CNET_MAX_LINKS
-#    define CNET_MAX_LINKS             3
+#    define CNET_MAX_LINKS             16
+#  endif
+#  ifndef CNET_MAX_PATHS
+#    define CNET_MAX_PATHS             6
+#  endif
+#  ifndef CNET_MAX_CANDS
+#    define CNET_MAX_CANDS             32
+#  endif
+#  ifndef CNET_MAX_STANDBY
+#    define CNET_MAX_STANDBY           1
+#  endif
+#  ifndef CNET_MAX_DIALS_PEER
+#    define CNET_MAX_DIALS_PEER        2
+#  endif
+#  ifndef CNET_MAX_DIALS_NODE
+#    define CNET_MAX_DIALS_NODE        4
+#  endif
+#  ifndef CNET_MAX_PENDING_BIND
+#    define CNET_MAX_PENDING_BIND      1
+#  endif
+#  ifndef CNET_DEDUP_SLOTS
+#    define CNET_DEDUP_SLOTS           8
 #  endif
 #  ifndef CNET_MAX_KNOWN_PEERS
 #    define CNET_MAX_KNOWN_PEERS       4
@@ -146,7 +182,28 @@
 #    define CNET_MAX_PLUGINS           32
 #  endif
 #  ifndef CNET_MAX_LINKS
-#    define CNET_MAX_LINKS             8
+#    define CNET_MAX_LINKS             64
+#  endif
+#  ifndef CNET_MAX_PATHS
+#    define CNET_MAX_PATHS             128
+#  endif
+#  ifndef CNET_MAX_CANDS
+#    define CNET_MAX_CANDS             512
+#  endif
+#  ifndef CNET_MAX_STANDBY
+#    define CNET_MAX_STANDBY           2
+#  endif
+#  ifndef CNET_MAX_DIALS_PEER
+#    define CNET_MAX_DIALS_PEER        4
+#  endif
+#  ifndef CNET_MAX_DIALS_NODE
+#    define CNET_MAX_DIALS_NODE        16
+#  endif
+#  ifndef CNET_MAX_PENDING_BIND
+#    define CNET_MAX_PENDING_BIND      4
+#  endif
+#  ifndef CNET_DEDUP_SLOTS
+#    define CNET_DEDUP_SLOTS           32
 #  endif
 #  ifndef CNET_MAX_KNOWN_PEERS
 #    define CNET_MAX_KNOWN_PEERS       64
@@ -172,6 +229,9 @@
 
 _Static_assert(CNET_MAX_LOCAL_ABILITIES <= 32, "export masks are uint32_t");
 _Static_assert(CNET_MAX_PLUGINS <= 32, "instance owner masks are uint32_t");
+_Static_assert(CNET_MAX_LINKS <= 64, "link bitmasks are uint64_t");
 _Static_assert(CNET_MAX_PAYLOAD > 128 && CNET_MAX_PAYLOAD <= 65535, "payload length is a u16");
+_Static_assert(CNET_SESSION_MS > CNET_HOLD_MS, "session_ms must exceed hold_ms");
+_Static_assert(CNET_BLK_COUNT > CNET_RESERVED_CTRL_BLKS, "pool must exceed reserved control blocks");
 
 #endif /* CNET_CONFIG_H */

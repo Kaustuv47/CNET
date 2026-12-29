@@ -451,13 +451,14 @@ static void test_gpio_peer_lost_and_ro_protection(void)
     TEST_ASSERT_EQUAL_INT(CNET_OK, call_sync(&s_a, &s_b, &s_pair, "esp-gpio", p_gpio->aid, 4u, 1u,
                                              args, alen, res, &rlen));
 
-    /* Abrupt disconnect triggers on_peer_lost */
+    /* Abrupt disconnect enters GRACE; holds expire after hold_ms (5000 ms) */
     sim_link_drop(&s_pair.a, CNET_E_PEERLOST);
     pump_both(&s_a, &s_b, &s_pair);
     TEST_ASSERT_NULL(cnet_core_find_session(&s_a, "esp-gpio"));
 
-    /* Reconnect and verify both pins reverted to default_level (0), even after 600ms */
-    cnet_pal_sim_advance(600u);
+    /* Advance past hold_ms so on_peer_lost releases holds while session may remain in GRACE */
+    cnet_pal_sim_advance(CNET_HOLD_MS + 100u);
+    pump_both(&s_a, &s_b, &s_pair);
     TEST_ASSERT_EQUAL_INT(CNET_OK, s_pair.a.link->ops->connect(s_pair.a.link, s_pair.a.link->user, NULL));
     pump_both(&s_a, &s_b, &s_pair);
     s_ab = cnet_core_find_session(&s_a, "esp-gpio");
@@ -536,7 +537,7 @@ static void test_1000_cycle_soak(void)
 
         sim_link_drop(&s_pair.a, CNET_E_PEERLOST);
         pump_both(&s_a, &s_b, &s_pair);
-        cnet_pal_sim_advance(25u);
+        cnet_pal_sim_advance(CNET_SESSION_MS + 100u);
         (void)cnet_core_step(&s_a, 0u);
         (void)cnet_core_step(&s_b, 0u);
 

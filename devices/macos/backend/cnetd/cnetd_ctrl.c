@@ -72,6 +72,7 @@ static const char *sess_state_str(cnet_sstate st)
     case CNET_SS_I_WAIT_AUTH_OK:
     case CNET_SS_OFFERING: return "handshake";
     case CNET_SS_READY: return "ready";
+    case CNET_SS_GRACE: return "grace";
     case CNET_SS_CLOSING: return "closing";
     default: return "unknown";
     }
@@ -194,7 +195,9 @@ static cnet_status cmd_peers(const cnet_core *c, cbor_w *res)
         }
         char pid_hex[CNET_NODE_ID_LEN * 2u + 1u];
         format_hex(s->peer_id, CNET_NODE_ID_LEN, pid_hex);
-        const char *lname = (s->link && s->link->ops && s->link->ops->name) ? s->link->ops->name : "";
+        const cnet_path *ap = cnet_sess_active_path((cnet_core *)c, s);
+        const char *lname = (ap && ap->link && ap->link->ops && ap->link->ops->name) ? ap->link->ops->name : "";
+        uint32_t rtt_ms = (ap && ap->rtt_inited) ? (uint32_t)(ap->srtt8 / 8) : 0u;
 
         cbor_w_map(res, 7u);
         cbor_w_cstr(res, "name");
@@ -210,7 +213,7 @@ static cnet_status cmd_peers(const cnet_core *c, cbor_w *res)
         cbor_w_cstr(res, "link");
         cbor_w_cstr(res, lname);
         cbor_w_cstr(res, "rtt_ms");
-        cbor_w_uint(res, 0u);
+        cbor_w_uint(res, rtt_ms);
     }
     return cbor_w_ok(res) ? CNET_OK : CNET_E_OVERFLOW;
 }

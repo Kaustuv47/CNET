@@ -146,14 +146,27 @@ static void test_transcript_keys_and_macs(void)
     memcpy(salt, n_i, 16);
     memcpy(salt + 16, n_r, 16);
 
-    uint8_t prk[32], k_i2r[16], k_r2i[16], iv_i2r[4], iv_r2i[4];
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_extract(salt, sizeof(salt), psk, sizeof(psk), prk));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, (const uint8_t *)"cnet-key-i2r", 12, k_i2r, 16));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, (const uint8_t *)"cnet-key-r2i", 12, k_r2i, 16));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, (const uint8_t *)"cnet-iv-i2r", 11, iv_i2r, 4));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, (const uint8_t *)"cnet-iv-r2i", 11, iv_r2i, 4));
+    uint8_t master[32], k_bind[32], ep[4], prk[32], k_i2r[16], k_r2i[16], iv_i2r[4], iv_r2i[4];
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_extract(salt, sizeof(salt), psk, sizeof(psk), master));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(master, (const uint8_t *)"cnet-bind", 9, k_bind, 32));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(master, (const uint8_t *)"cnet-epoch", 10, ep, 4));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_extract(salt, sizeof(salt), master, sizeof(master), prk));
+    const uint8_t info_ki[16] = {'c','n','e','t','-','p','-','k','e','y','-','i','2','r',3,0};
+    const uint8_t info_kr[16] = {'c','n','e','t','-','p','-','k','e','y','-','r','2','i',3,0};
+    const uint8_t info_ii[15] = {'c','n','e','t','-','p','-','i','v','-','i','2','r',3,0};
+    const uint8_t info_ir[15] = {'c','n','e','t','-','p','-','i','v','-','r','2','i',3,0};
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, info_ki, sizeof(info_ki), k_i2r, 16));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, info_kr, sizeof(info_kr), k_r2i, 16));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, info_ii, sizeof(info_ii), iv_i2r, 4));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hkdf_expand(prk, info_ir, sizeof(info_ir), iv_r2i, 4));
 
     uint8_t exp[32];
+    TEST_ASSERT_TRUE(golden_get("derived_master", exp, sizeof(exp), &len) && len == 32);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, master, 32);
+    TEST_ASSERT_TRUE(golden_get("derived_k_bind", exp, sizeof(exp), &len) && len == 32);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, k_bind, 32);
+    TEST_ASSERT_TRUE(golden_get("derived_epoch", exp, sizeof(exp), &len) && len == 4);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, ep, 4);
     TEST_ASSERT_TRUE(golden_get("derived_prk", exp, sizeof(exp), &len) && len == 32);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, prk, 32);
     TEST_ASSERT_TRUE(golden_get("derived_k_i2r", exp, sizeof(exp), &len) && len == 16);

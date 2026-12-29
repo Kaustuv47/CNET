@@ -26,6 +26,7 @@
 typedef struct cnet_ctx    cnet_ctx;     /* per-plugin context, owned by the core */
 typedef struct cnet_link   cnet_link;    /* a registered link, owned by the core */
 typedef struct cnet_abil_h cnet_abil_h;  /* a registered ability, owned by the core */
+struct cnet_blk;                         /* opaque pool block for host blk_alloc/blk_free */
 
 #define CNET_SESSION_ALL 0xFFFFu
 
@@ -131,6 +132,7 @@ typedef cnet_status (*cnet_op_fn)(cnet_ctx *ctx, void *user, const cnet_call *ca
 #define CNET_OPF_MUTATING  0x01u  /* changes state: refused for ":ro" exports */
 #define CNET_OPF_BLOCKING  0x02u  /* may block: run on a worker thread, not on the core thread */
 #define CNET_OPF_STREAMS   0x04u  /* starts an event stream for the calling session (informational) */
+#define CNET_OPF_URGENT    0x08u  /* schedule on Lane 0 (express) */
 
 typedef struct cnet_op {
     uint8_t     id;           /* stable numeric id used on the wire (1..255; 0 is reserved) */
@@ -183,17 +185,51 @@ typedef struct cnet_addr {
     char    name[CNET_NAME_MAX + 1];   /* hint from discovery, may be empty */
 } cnet_addr;
 
+typedef enum {
+    CNET_STBY_HOT  = 0,  /* stay authenticated as silent standby backup */
+    CNET_STBY_WARM = 1,  /* keep only if no HOT standby exists */
+    CNET_STBY_COLD = 2   /* disconnect when a higher-ranked link is healthy */
+} cnet_standby_mode;
+
+#define CNET_LINKF_INITIATOR_ONLY   0x01u  /* e.g. BLE peripheral cannot dial central */
+#define CNET_LINKF_RELIABLE_ORDERED 0x02u  /* link delivers whole frames reliably in order */
+#define CNET_LINKF_HALF_DUPLEX      0x04u
+
+#define CNET_RES_RF_2G4   (1u << 0)
+#define CNET_RES_RF_SUBG  (1u << 1)
+#define CNET_RES_METERED  (1u << 2)
+
+typedef struct cnet_link_caps {
+    uint8_t  base_pref;      /* 0..255 static tier preference */
+    uint8_t  standby_mode;   /* cnet_standby_mode */
+    uint8_t  cost_tier;      /* 0 free/local, 1 local RF, 2 duty-cycled, 3 metered */
+    uint8_t  flags;          /* CNET_LINKF_* */
+    uint8_t  fault_domain;   /* 0=cable, 1=LAN, 2=local-RF, 3=WAN, 4=sub-GHz, ... */
+    uint8_t  power_units;    /* relative active peak-current draw */
+    uint16_t dial_delay_ms;  /* initial bring-up stagger */
+    uint16_t max_frame_hint; /* 0 => CNET_MAX_FRAME */
+    uint16_t reserved;
+    uint32_t resource_mask;  /* contention domains (RF / bus / pins) */
+    uint32_t bw_kbps;        /* nominal bandwidth hint */
+    uint32_t probe_ms;       /* active silent-link probe interval */
+    uint32_t dead_ms;        /* active dead detection (>= 3 * probe_ms) */
+    uint32_t setup_ms;       /* dial, handshake, and bind deadline */
+} cnet_link_caps;
+
 typedef struct cnet_link_ops {
-    uint32_t    struct_size;
-    const char *name;                                                   /* "wifi-tcp" */
-    cnet_status (*open)(cnet_link *l, void *user);                      /* start listening / discovery */
-    void        (*close)(cnet_link *l, void *user);
+    uint32_t       struct_size;
+    const char    *name;                                                /* "wifi-tcp" */
+    cnet_link_caps caps;                                                /* mandatory in ABI v5 */
+    cnet_status  (*open)(cnet_link *l, void *user);                     /* start listening / discovery */
+    void         (*close)(cnet_link *l, void *user);
     /* Asynchronous: return CNET_OK, then later call host->link_conn_up(initiator=true) or host->link_conn_down. */
-    cnet_status (*connect)(cnet_link *l, void *user, const cnet_addr *peer);
-    /* Reliable, ordered. Must copy data and NEVER block; return CNET_E_BUSY if the link's buffer is full. */
-    cnet_status (*send)(void *conn, const uint8_t *data, size_t n);
-    void        (*disconnect)(void *conn);
-    uint16_t    (*max_chunk)(void *conn);                               /* 0 = unlimited (stream) */
+    cnet_status  (*connect)(cnet_link *l, void *user, const cnet_addr *peer);
+    /* Largest whole frame currently accepted without blocking (0 = full right now). */
+    size_t       (*writable)(void *conn);
+    /* Reliable-ordered copy. Core checks writable() first; OK = copied whole frame, BUSY = took nothing. */
+    cnet_status  (*send)(void *conn, const uint8_t *data, size_t n);
+    void         (*disconnect)(void *conn);
+    uint16_t     (*max_chunk)(void *conn);                              /* 0 = unlimited (stream) */
 } cnet_link_ops;
 
 /* ------------------------------------------------------------------ host services */
@@ -222,6 +258,9 @@ typedef struct cnet_host {
     /* May return CNET_E_BUSY (pool or queue full): the link must retry the SAME chunk later (backpressure). */
     cnet_status (*link_rx)(cnet_link *l, void *conn, const uint8_t *data, size_t n);
     void        (*link_conn_down)(cnet_link *l, void *conn, cnet_status reason);
+    struct cnet_blk *(*blk_alloc)(void);
+    struct cnet_blk *(*blk_alloc_ctrl)(void);
+    void        (*blk_free)(struct cnet_blk *b);
     void        (*log)(int level, const char *tag, const char *fmt, ...);
     const char *(*cfg_get)(cnet_ctx *ctx, const char *key);   /* NULL if absent; read-only after init */
     uint32_t    (*now_ms)(void);

@@ -732,6 +732,25 @@ static void serial_op_disconnect(void *conn)
     }
 }
 
+static size_t serial_op_writable(void *conn)
+{
+    serial_port_conn *c = (serial_port_conn *)conn;
+    if (!c || !c->owner) {
+        return 0u;
+    }
+    serial_state *st = c->owner;
+    size_t avail = 0u;
+    pthread_mutex_lock(&st->mtx);
+    if (c->fd >= 0 && c->link_st.up && !c->want_core_reset && c->tx_len < CNET_SER_TX_CAP) {
+        size_t free_b = CNET_SER_TX_CAP - c->tx_len;
+        if (free_b > 64u) {
+            avail = free_b - (free_b / 16u) - 32u;
+        }
+    }
+    pthread_mutex_unlock(&st->mtx);
+    return avail;
+}
+
 static uint16_t serial_op_max_chunk(void *conn)
 {
     (void)conn;
@@ -741,9 +760,26 @@ static uint16_t serial_op_max_chunk(void *conn)
 static const cnet_link_ops s_serial_link_ops = {
     sizeof(cnet_link_ops),
     "serial",
+    {
+        .base_pref = 200u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 0u,
+        .power_units = 0u,
+        .dial_delay_ms = 0u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = 0u,
+        .bw_kbps = 115u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     serial_op_open,
     serial_op_close,
     serial_op_connect,
+    serial_op_writable,
     serial_op_send,
     serial_op_disconnect,
     serial_op_max_chunk

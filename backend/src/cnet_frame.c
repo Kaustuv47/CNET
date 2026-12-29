@@ -24,12 +24,20 @@ bool cnet_ftype_valid(uint8_t type)
     case CNET_T_OFFER_ACK:
     case CNET_T_READY:
     case CNET_T_UPDATE:
+    case CNET_T_PATH_BIND:
+    case CNET_T_PATH_BIND_OK:
+    case CNET_T_PATH_CTRL:
+    case CNET_T_PATH_CTRL_ACK:
+    case CNET_T_PATH_BIND_REJECT:
+    case CNET_T_CALL_ACK:
     case CNET_T_CALL:
     case CNET_T_REPLY:
     case CNET_T_EVENT:
     case CNET_T_CANCEL:
     case CNET_T_PING:
     case CNET_T_PONG:
+    case CNET_T_WHO:
+    case CNET_T_HERE:
     case CNET_T_CLOSE:
     case CNET_T_ERROR:
         return true;
@@ -53,7 +61,7 @@ bool cnet_hdr_encode(const cnet_hdr *h, uint8_t out[CNET_HDR_SIZE])
     out[1] = h->type;
     out[2] = h->flags;
     out[3] = h->qos;
-    put_le16(out + 4, h->sid);
+    put_le16(out + 4, h->path_sid);
     put_le16(out + 6, h->seq);
     put_le16(out + 8, h->len);
     return true;
@@ -82,7 +90,7 @@ cnet_status cnet_hdr_decode(const uint8_t in[CNET_HDR_SIZE], cnet_hdr *h)
     h->type = type;
     h->flags = flags;
     h->qos = in[3];
-    h->sid = get_le16(in + 4);
+    h->path_sid = get_le16(in + 4);
     h->seq = get_le16(in + 6);
     h->len = get_le16(in + 8);
     return CNET_OK;

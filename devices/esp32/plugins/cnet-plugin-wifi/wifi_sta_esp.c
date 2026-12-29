@@ -124,7 +124,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         s_sta_connected = false;
         s_sta_ip[0] = '\0';
         snprintf(ssid_copy, sizeof(ssid_copy), "%s", s_sta_ssid);
+#ifdef CONFIG_CNET_PLUGIN_BLUETOOTH
+        /* Hold off reconnect scans ~4 s so BLE advertising/connect gets shared 2.4 GHz radio airtime. */
+        uint64_t delay_us = 4000000ULL;
+#else
         uint64_t delay_us = 1000000ULL;
+#endif
         if (want) {
             if (ev->reason == WIFI_REASON_MIC_FAILURE) {
                 s_assoc_fails = 0u;

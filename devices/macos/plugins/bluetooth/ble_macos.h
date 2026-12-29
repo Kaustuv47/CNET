@@ -23,6 +23,7 @@ void           ble_macos_destroy(ble_macos_ctx *ctx);
 cnet_status    ble_macos_start_link(ble_macos_ctx *ctx);
 void           ble_macos_stop_link(ble_macos_ctx *ctx);
 cnet_status    ble_macos_connect(ble_macos_ctx *ctx, const cnet_addr *peer);
+size_t         ble_macos_writable(void *conn);
 cnet_status    ble_macos_send(void *conn, const uint8_t *data, size_t n);
 void           ble_macos_disconnect(void *conn);
 

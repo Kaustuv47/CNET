@@ -126,6 +126,11 @@ static cnet_status wrapped_connect(cnet_link *l, void *user, const cnet_addr *pe
     return (ps && ps->tcp) ? wifi_tcp_link_ops()->connect(l, ps->tcp, peer) : CNET_E_INVAL;
 }
 
+static size_t wrapped_writable(void *conn)
+{
+    return wifi_tcp_link_ops()->writable(conn);
+}
+
 static cnet_status wrapped_send(void *conn, const uint8_t *data, size_t n)
 {
     return wifi_tcp_link_ops()->send(conn, data, n);
@@ -144,9 +149,26 @@ static uint16_t wrapped_max_chunk(void *conn)
 static const cnet_link_ops s_wrapped_ops = {
     sizeof(cnet_link_ops),
     "wifi-tcp",
+    {
+        .base_pref = 220u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 1u,
+        .power_units = 3u,
+        .dial_delay_ms = 0u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = CNET_RES_RF_2G4,
+        .bw_kbps = 10000u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     wrapped_open,
     wrapped_close,
     wrapped_connect,
+    wrapped_writable,
     wrapped_send,
     wrapped_disconnect,
     wrapped_max_chunk

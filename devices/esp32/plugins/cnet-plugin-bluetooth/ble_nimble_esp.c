@@ -769,6 +769,19 @@ cnet_status ble_nimble_link_connect(cnet_link *l, void *user, const cnet_addr *p
     return CNET_E_UNSUPPORTED;
 }
 
+size_t ble_nimble_link_writable(void *conn)
+{
+    (void)conn;
+    size_t avail = 0u;
+    ble_lock();
+    if (!s_stopping && s_srv_up && s_srv_conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+        s_srv_tx_len < BLE_SRV_TX_CAP) {
+        avail = BLE_SRV_TX_CAP - s_srv_tx_len;
+    }
+    ble_unlock();
+    return avail;
+}
+
 cnet_status ble_nimble_link_send(void *conn, const uint8_t *data, size_t n)
 {
     (void)conn;

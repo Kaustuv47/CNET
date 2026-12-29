@@ -39,7 +39,7 @@ QOS_EVT0 = 0xC0
 AUTH_NONE, AUTH_PSK = 1, 2
 
 def header(type_, flags, qos, sid, seq, ln):
-    return struct.pack("<BBBBHHH", 1, type_, flags, qos, sid, seq & 0xFFFF, ln)
+    return struct.pack("<BBBBHHH", 2, type_, flags, qos, sid, seq & 0xFFFF, ln)
 
 # ------------------------------------------------------------------ descriptors and hashing
 def op(id_, name, args, ret):  return c_imap({1: c_uint(id_), 2: c_tstr(name), 3: c_tstr(args), 4: c_tstr(ret)})
@@ -128,11 +128,17 @@ def hkdf_expand(prk, info, n):
         t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest(); out += t; i += 1
     return out[:n]
 
-def derive(psk, n_i, n_r):
-    prk = hkdf_extract(n_i + n_r, psk)
-    return dict(prk=prk,
-                k_i2r=hkdf_expand(prk, b"cnet-key-i2r", 16), k_r2i=hkdf_expand(prk, b"cnet-key-r2i", 16),
-                iv_i2r=hkdf_expand(prk, b"cnet-iv-i2r", 4),  iv_r2i=hkdf_expand(prk, b"cnet-iv-r2i", 4))
+def derive(psk, n_i, n_r, sid=3):
+    master = hkdf_extract(n_i + n_r, psk)
+    k_bind = hkdf_expand(master, b"cnet-bind", 32)
+    ep = hkdf_expand(master, b"cnet-epoch", 4)
+    prk = hkdf_extract(n_i + n_r, master)
+    sid_le = struct.pack("<H", sid)
+    return dict(master=master, k_bind=k_bind, epoch=ep, prk=prk,
+                k_i2r=hkdf_expand(prk, b"cnet-p-key-i2r" + sid_le, 16),
+                k_r2i=hkdf_expand(prk, b"cnet-p-key-r2i" + sid_le, 16),
+                iv_i2r=hkdf_expand(prk, b"cnet-p-iv-i2r" + sid_le, 4),
+                iv_r2i=hkdf_expand(prk, b"cnet-p-iv-r2i" + sid_le, 4))
 
 class Tx:
     """One direction of a session: counts EVERY frame; encrypts when key is set."""
@@ -152,7 +158,7 @@ class Tx:
         return frame
 
 def hello_payload(node_id, name, profile, max_frame, features, h, auth_modes, nonce, reply=None):
-    d = {1: c_uint(4), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
+    d = {1: c_uint(5), 2: c_bstr(node_id), 3: c_tstr(name), 4: c_uint(profile), 5: c_uint(max_frame),
          6: c_uint(features), 7: c_bstr(h), 8: c_uint(auth_modes), 9: c_bstr(nonce)}
     if reply is not None:
         d[10] = c_bool(reply[0]); d[11] = c_uint(reply[1])
@@ -192,7 +198,7 @@ def main():
     emit("reply_payload", reply, "REPLY [call_id=7, status=0, results=[]]")
     emit("call_frame_plain",  header(T["CALL"], 0, QOS_REL0, 3, 5, len(call)) + call, "CALL frame, sid=3, seq=5, no ENC")
     emit("reply_frame_plain", header(T["REPLY"], 0, QOS_REL0, 3, 5, len(reply)) + reply, "REPLY frame, sid=3, seq=5, no ENC")
-    emit("ping_payload", c_array([c_uint(1)]), "PING token=1")
+    emit("ping_payload", c_array([c_uint(1), c_uint(0), c_uint(0)]), "PING [token=1, rx_high_seq=0, hold_gen=0]")
     emit("event_payload", c_array([c_uint(2), c_uint(4), c_uint(1), c_array([c_uint(1), c_uint(123456)]), c_uint(1000000)]),
          "EVENT [aid=2, inst=4, ev=1(edge), fields=[level=1, ts_us=123456], ts_us=1000000]")
 
@@ -215,8 +221,8 @@ def main():
     emit("node_id_responder", id_r, "name=esp32-a1b2, LITE, max_frame=512, responder assigns sid=3")
     emit("nonce_initiator", n_i); emit("nonce_responder", n_r)
 
-    k = derive(psk, n_i, n_r)
-    for kk in ("prk", "k_i2r", "k_r2i", "iv_i2r", "iv_r2i"): emit("derived_" + kk, k[kk])
+    k = derive(psk, n_i, n_r, SID)
+    for kk in ("master", "k_bind", "epoch", "prk", "k_i2r", "k_r2i", "iv_i2r", "iv_r2i"): emit("derived_" + kk, k[kk])
     mac_i = mac(psk, b"i", n_i, n_r, id_i, id_r); mac_r = mac(psk, b"r", n_i, n_r, id_i, id_r)
     emit("mac_initiator", mac_i, "HMAC(psk, 'cnet-auth-i' || n_i || n_r || id_i || id_r)")
     emit("mac_responder", mac_r, "HMAC(psk, 'cnet-auth-r' || n_i || n_r || id_i || id_r)")
@@ -232,10 +238,11 @@ def main():
     I.send("AUTH", c_imap({1: c_uint(AUTH_PSK), 2: c_bstr(mac_i), 3: c_bool(False)}))
     R.send("AUTH_OK", c_imap({1: c_uint(AUTH_PSK), 2: c_bstr(mac_r), 3: c_uint(1)}))
 
-    ch_i = plan_chunks(MAC_DESCS, 512); ch_r = plan_chunks(ESP32_DESCS, 16384)
-    assert len(ch_i) == 1 and len(ch_r) == 1, (len(ch_i), len(ch_r))
-    I.send("OFFER", offer_payload(h_mac, True, 0, 1, ch_i[0]), encrypt=True)
-    R.send("OFFER", offer_payload(h_esp, True, 0, 1, ch_r[0]), encrypt=True)
+    ch_i = plan_chunks(MAC_DESCS, min(16384, 512)); ch_r = plan_chunks(ESP32_DESCS, min(512, 16384))
+    assert len(ch_i) == 1 and len(ch_r) == 2, (len(ch_i), len(ch_r))
+    I.send("OFFER", offer_payload(h_mac, True, 0, len(ch_i), ch_i[0]), encrypt=True)
+    for ci, ch in enumerate(ch_r):
+        R.send("OFFER", offer_payload(h_esp, True, ci, len(ch_r), ch), encrypt=True)
     I.send("OFFER_ACK", c_imap({1: c_bstr(h_esp), 2: c_int(0)}), encrypt=True)
     R.send("OFFER_ACK", c_imap({1: c_bstr(h_mac), 2: c_int(0)}), encrypt=True)
     I.send("READY", b"", encrypt=True); R.send("READY", b"", encrypt=True)

@@ -10,6 +10,14 @@
 #  include <sys/stat.h>
 #endif
 
+static void zero_vol(void *p, size_t n)
+{
+    volatile uint8_t *vp = (volatile uint8_t *)p;
+    for (size_t i = 0u; i < n; i++) {
+        vp[i] = 0u;
+    }
+}
+
 static uint32_t local_features(void)
 {
     return CNET_FEAT_ENC | CNET_FEAT_UPDATE | CNET_FEAT_EVENTS;
@@ -31,7 +39,7 @@ static const uint8_t *session_initiator_id(const cnet_core *c, const cnet_sessio
     return s->initiator ? c->node_id : s->peer_id;
 }
 
-static cnet_status handle_duplicate_sessions(cnet_core *c, cnet_session *s)
+static cnet_status handle_duplicate_handshake(cnet_core *c, cnet_session *s)
 {
     for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
         cnet_session *other = &c->sessions[i];
@@ -44,7 +52,11 @@ static cnet_status handle_duplicate_sessions(cnet_core *c, cnet_session *s)
         if (memcmp(other->peer_id, s->peer_id, CNET_NODE_ID_LEN) != 0) {
             continue;
         }
-        if (other->state == CNET_SS_READY) {
+        if (other->state == CNET_SS_READY || other->state == CNET_SS_GRACE) {
+            /* With PSK, allow handshake to proceed and replace ONLY after MAC authenticates. */
+            if ((c->cfg.auth_mode & CNET_AUTH_PSK) != 0u && (s->peer_auth_modes & CNET_AUTH_PSK) != 0u) {
+                continue;
+            }
             return CNET_E_BUSY;
         }
         const uint8_t *id_s = session_initiator_id(c, s);
@@ -53,6 +65,49 @@ static cnet_status handle_duplicate_sessions(cnet_core *c, cnet_session *s)
             cnet_sess_close(c, other, CNET_E_BUSY, true);
         } else {
             return CNET_E_BUSY;
+        }
+    }
+    return CNET_OK;
+}
+
+static cnet_status replace_authenticated_old_sessions(cnet_core *c, cnet_session *s)
+{
+    uint32_t now = cnet_pal_now_ms();
+    for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
+        cnet_session *other = &c->sessions[i];
+        if (other == s || other->state == CNET_SS_FREE || other->state == CNET_SS_CLOSING) {
+            continue;
+        }
+        if (memcmp(other->peer_id, s->peer_id, CNET_NODE_ID_LEN) != 0) {
+            continue;
+        }
+        if (other->state == CNET_SS_READY || other->state == CNET_SS_GRACE) {
+            if (other->state == CNET_SS_READY) {
+                /* Duplicate node_id detection: 3 live replacements in 60 s -> E_DUP_ID */
+                uint8_t recent = 0u;
+                for (uint8_t k = 0u; k < other->dup_epoch_cnt && k < 3u; k++) {
+                    if ((now - other->dup_epoch_times[k]) <= 60000u) {
+                        recent++;
+                    }
+                }
+                if (recent >= 3u) {
+                    return CNET_E_DUP_ID;
+                }
+                memcpy(s->dup_epoch_times, other->dup_epoch_times, sizeof(s->dup_epoch_times));
+                s->dup_epoch_cnt = other->dup_epoch_cnt;
+                if (s->dup_epoch_cnt < 3u) {
+                    s->dup_epoch_times[s->dup_epoch_cnt++] = now;
+                } else {
+                    s->dup_epoch_times[0] = s->dup_epoch_times[1];
+                    s->dup_epoch_times[1] = s->dup_epoch_times[2];
+                    s->dup_epoch_times[2] = now;
+                }
+            }
+
+            /* Release holds and fail unreplied mutating calls with INDETERMINATE */
+            cnet_sess_release_holds(c, other);
+            cnet_dispatch_fail_all(c, other, CNET_E_INDETERMINATE);
+            cnet_sess_close(c, other, CNET_E_PEERLOST, false);
         }
     }
     return CNET_OK;
@@ -244,9 +299,9 @@ static uint8_t choose_auth_mode(uint8_t local_modes, uint8_t peer_modes)
     return 0u;
 }
 
-cnet_status cnet_hs_send_hello(cnet_core *c, cnet_session *s)
+cnet_status cnet_hs_send_hello(cnet_core *c, cnet_session *s, cnet_path *p)
 {
-    if (!c || !s) {
+    if (!c || !s || !p) {
         return CNET_E_INVAL;
     }
     cnet_pal_random(s->nonce_local, CNET_NONCE_LEN);
@@ -271,7 +326,7 @@ cnet_status cnet_hs_send_hello(cnet_core *c, cnet_session *s)
     if (st != CNET_OK) {
         return st;
     }
-    return cnet_sess_send(c, s, CNET_T_HELLO, CNET_QOS(CNET_QOS_REL, 0u), payload, cbor_w_len(&w));
+    return cnet_sess_send_on(c, s, p, CNET_T_HELLO, CNET_QOS(CNET_QOS_REL, 0u), payload, cbor_w_len(&w));
 }
 
 void cnet_hs_compute_mac(const cnet_session *s, const uint8_t *psk, size_t psk_len, bool for_initiator,
@@ -293,9 +348,75 @@ void cnet_hs_compute_mac(const cnet_session *s, const uint8_t *psk, size_t psk_l
     (void)cnet_hmac_sha256(psk, psk_len, iov, 5u, out);
 }
 
-cnet_status cnet_hs_derive_keys(cnet_session *s, const uint8_t *psk, size_t psk_len)
+cnet_status cnet_path_derive_keys(cnet_path *p, const uint8_t master_secret[32],
+                                  const uint8_t nonce_i[CNET_NONCE_LEN],
+                                  const uint8_t nonce_r[CNET_NONCE_LEN])
 {
-    if (!s || !psk || psk_len == 0u) {
+    if (!p || !master_secret || !nonce_i || !nonce_r || p->path_sid == 0u) {
+        return CNET_E_INVAL;
+    }
+    uint8_t salt[CNET_NONCE_LEN * 2u];
+    memcpy(salt, nonce_i, CNET_NONCE_LEN);
+    memcpy(salt + CNET_NONCE_LEN, nonce_r, CNET_NONCE_LEN);
+
+    uint8_t prk[32];
+    cnet_status st = cnet_hkdf_extract(salt, sizeof(salt), master_secret, 32u, prk);
+    if (st != CNET_OK) {
+        return st;
+    }
+
+    uint8_t info_ki[16] = "cnet-p-key-i2r";
+    uint8_t info_kr[16] = "cnet-p-key-r2i";
+    uint8_t info_ii[15] = "cnet-p-iv-i2r";
+    uint8_t info_ir[15] = "cnet-p-iv-r2i";
+    uint8_t lo = (uint8_t)(p->path_sid & 0xFFu);
+    uint8_t hi = (uint8_t)((p->path_sid >> 8) & 0xFFu);
+    info_ki[14] = lo; info_ki[15] = hi;
+    info_kr[14] = lo; info_kr[15] = hi;
+    info_ii[13] = lo; info_ii[14] = hi;
+    info_ir[13] = lo; info_ir[14] = hi;
+
+    uint8_t k_i2r[CNET_AEAD_KEY_LEN], k_r2i[CNET_AEAD_KEY_LEN];
+    uint8_t iv_i2r[CNET_AEAD_IV_LEN], iv_r2i[CNET_AEAD_IV_LEN];
+
+    st = cnet_hkdf_expand(prk, info_ki, sizeof(info_ki), k_i2r, sizeof(k_i2r));
+    if (st == CNET_OK) {
+        st = cnet_hkdf_expand(prk, info_kr, sizeof(info_kr), k_r2i, sizeof(k_r2i));
+    }
+    if (st == CNET_OK) {
+        st = cnet_hkdf_expand(prk, info_ii, sizeof(info_ii), iv_i2r, sizeof(iv_i2r));
+    }
+    if (st == CNET_OK) {
+        st = cnet_hkdf_expand(prk, info_ir, sizeof(info_ir), iv_r2i, sizeof(iv_r2i));
+    }
+
+    if (st == CNET_OK) {
+        if (p->initiator) {
+            memcpy(p->k_tx, k_i2r, CNET_AEAD_KEY_LEN);
+            memcpy(p->k_rx, k_r2i, CNET_AEAD_KEY_LEN);
+            memcpy(p->iv_tx, iv_i2r, CNET_AEAD_IV_LEN);
+            memcpy(p->iv_rx, iv_r2i, CNET_AEAD_IV_LEN);
+        } else {
+            memcpy(p->k_tx, k_r2i, CNET_AEAD_KEY_LEN);
+            memcpy(p->k_rx, k_i2r, CNET_AEAD_KEY_LEN);
+            memcpy(p->iv_tx, iv_r2i, CNET_AEAD_IV_LEN);
+            memcpy(p->iv_rx, iv_i2r, CNET_AEAD_IV_LEN);
+        }
+        /* Do NOT reset ctr_tx/ctr_rx: wire seq stays monotonic across plaintext->AEAD switch. */
+        p->rx_replay_hi = p->ctr_rx;
+        p->rx_replay_mask = (p->ctr_rx > 0u) ? 1u : 0u;
+        p->auth_fail_cnt = 0u;
+    }
+
+    zero_vol(prk, sizeof(prk));
+    zero_vol(k_i2r, sizeof(k_i2r));
+    zero_vol(k_r2i, sizeof(k_r2i));
+    return st;
+}
+
+cnet_status cnet_hs_derive_keys(cnet_session *s, cnet_path *p, const uint8_t *psk, size_t psk_len)
+{
+    if (!s || !p || !psk || psk_len == 0u) {
         return CNET_E_INVAL;
     }
     uint8_t salt[CNET_NONCE_LEN * 2u];
@@ -304,54 +425,352 @@ cnet_status cnet_hs_derive_keys(cnet_session *s, const uint8_t *psk, size_t psk_
     memcpy(salt, n_i, CNET_NONCE_LEN);
     memcpy(salt + CNET_NONCE_LEN, n_r, CNET_NONCE_LEN);
 
-    uint8_t prk[32];
-    cnet_status st = cnet_hkdf_extract(salt, sizeof(salt), psk, psk_len, prk);
+    cnet_status st = cnet_hkdf_extract(salt, sizeof(salt), psk, psk_len, s->master_secret);
+    if (st != CNET_OK) {
+        return st;
+    }
+    st = cnet_hkdf_expand(s->master_secret, (const uint8_t *)"cnet-bind", 9u, s->k_bind, sizeof(s->k_bind));
+    if (st != CNET_OK) {
+        return st;
+    }
+    uint8_t ep[4];
+    st = cnet_hkdf_expand(s->master_secret, (const uint8_t *)"cnet-epoch", 10u, ep, sizeof(ep));
+    if (st != CNET_OK) {
+        return st;
+    }
+    uint32_t epoch = (uint32_t)ep[0] | ((uint32_t)ep[1] << 8) | ((uint32_t)ep[2] << 16) | ((uint32_t)ep[3] << 24);
+    s->session_epoch = (epoch == 0u) ? 1u : epoch;
+
+    return cnet_path_derive_keys(p, s->master_secret, n_i, n_r);
+}
+
+/* ---- PATH_BIND (1-RTT multipath link binding) ---- */
+
+static void send_bind_reject(cnet_core *c, cnet_path *p, cnet_status reason)
+{
+    uint8_t buf[16];
+    cbor_w w;
+    cbor_w_init(&w, buf, sizeof(buf));
+    if (cnet_wire_enc_close(&w, cnet_status_to_wire(reason)) == CNET_OK) {
+        (void)cnet_path_send_raw(c, p, CNET_T_PATH_BIND_REJECT, CNET_QOS(CNET_QOS_RT, 0u), buf, cbor_w_len(&w));
+    }
+}
+
+static size_t count_pending_binds(const cnet_core *c)
+{
+    size_t n = 0u;
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        if (c->paths[i].state == CNET_PS_BIND_PENDING_CONFIRM) {
+            n++;
+        }
+    }
+    return n;
+}
+
+cnet_status cnet_hs_send_path_bind(cnet_core *c, cnet_session *s, cnet_path *p)
+{
+    if (!c || !s || !p || s->auth_mode != CNET_AUTH_PSK || s->session_epoch == 0u) {
+        return CNET_E_STATE;
+    }
+    uint32_t now = cnet_pal_now_ms();
+    s->bind_seq_tx++;
+    if (s->bind_seq_tx == 0u) {
+        s->bind_seq_tx = 1u;
+    }
+
+    cnet_msg_path_bind mb;
+    memset(&mb, 0, sizeof(mb));
+    memcpy(mb.node_id_i, c->node_id, CNET_NODE_ID_LEN);
+    memcpy(mb.node_id_r, s->peer_id, CNET_NODE_ID_LEN);
+    mb.epoch = s->session_epoch;
+    mb.bind_seq = s->bind_seq_tx;
+    cnet_pal_random(mb.nonce_i, CNET_NONCE_LEN);
+    mb.max_frame = p->path_max_frame ? p->path_max_frame : c->max_frame;
+
+    cbor_w w;
+    cbor_w_init(&w, p->bind_req_raw, sizeof(p->bind_req_raw));
+    cnet_status st = cnet_wire_enc_path_bind_prefix(&w, &mb);
+    if (st != CNET_OK) {
+        return st;
+    }
+    size_t prefix_len = cbor_w_len(&w);
+    cnet_iov iov[2] = {
+        {"cnet-bind-i", 11u},
+        {p->bind_req_raw, prefix_len},
+    };
+    st = cnet_hmac_sha256(s->k_bind, sizeof(s->k_bind), iov, 2u, mb.mac);
+    if (st != CNET_OK) {
+        return st;
+    }
+    st = cnet_wire_enc_path_bind_mac(&w, mb.mac);
     if (st != CNET_OK) {
         return st;
     }
 
-    uint8_t k_i2r[CNET_AEAD_KEY_LEN], k_r2i[CNET_AEAD_KEY_LEN];
-    uint8_t iv_i2r[CNET_AEAD_IV_LEN], iv_r2i[CNET_AEAD_IV_LEN];
+    p->bind_req_len = (uint16_t)cbor_w_len(&w);
+    p->bind_seq = mb.bind_seq;
+    memcpy(p->bind_nonce_i, mb.nonce_i, CNET_NONCE_LEN);
+    p->session_idx = (int16_t)s->index;
+    p->initiator = true;
+    p->enc = false;
+    p->path_sid = 0u;
+    p->state = CNET_PS_BIND_WAIT_OK;
+    uint32_t setup_ms = (p->link && p->link->ops && p->link->ops->caps.setup_ms)
+        ? p->link->ops->caps.setup_ms : CNET_HANDSHAKE_TIMEOUT_MS;
+    p->deadline_ms = now + setup_ms;
+    p->bind_due_ms = now + 500u;
 
-    st = cnet_hkdf_expand(prk, (const uint8_t *)"cnet-key-i2r", 12u, k_i2r, sizeof(k_i2r));
-    if (st == CNET_OK) {
-        st = cnet_hkdf_expand(prk, (const uint8_t *)"cnet-key-r2i", 12u, k_r2i, sizeof(k_r2i));
-    }
-    if (st == CNET_OK) {
-        st = cnet_hkdf_expand(prk, (const uint8_t *)"cnet-iv-i2r", 11u, iv_i2r, sizeof(iv_i2r));
-    }
-    if (st == CNET_OK) {
-        st = cnet_hkdf_expand(prk, (const uint8_t *)"cnet-iv-r2i", 11u, iv_r2i, sizeof(iv_r2i));
-    }
-
-    if (st == CNET_OK) {
-        if (s->initiator) {
-            memcpy(s->k_tx, k_i2r, CNET_AEAD_KEY_LEN);
-            memcpy(s->k_rx, k_r2i, CNET_AEAD_KEY_LEN);
-            memcpy(s->iv_tx, iv_i2r, CNET_AEAD_IV_LEN);
-            memcpy(s->iv_rx, iv_r2i, CNET_AEAD_IV_LEN);
-        } else {
-            memcpy(s->k_tx, k_r2i, CNET_AEAD_KEY_LEN);
-            memcpy(s->k_rx, k_i2r, CNET_AEAD_KEY_LEN);
-            memcpy(s->iv_tx, iv_r2i, CNET_AEAD_IV_LEN);
-            memcpy(s->iv_rx, iv_i2r, CNET_AEAD_IV_LEN);
-        }
-    }
-
-    volatile uint8_t *vp = prk;
-    for (size_t i = 0u; i < sizeof(prk); i++) {
-        vp[i] = 0u;
-    }
-    vp = k_i2r;
-    for (size_t i = 0u; i < sizeof(k_i2r); i++) {
-        vp[i] = 0u;
-    }
-    vp = k_r2i;
-    for (size_t i = 0u; i < sizeof(k_r2i); i++) {
-        vp[i] = 0u;
-    }
-    return st;
+    return cnet_path_send_raw(c, p, CNET_T_PATH_BIND, CNET_QOS(CNET_QOS_RT, 0u),
+                              p->bind_req_raw, p->bind_req_len);
 }
+
+cnet_status cnet_hs_on_path_bind(cnet_core *c, cnet_path *p, const uint8_t *payload, size_t len)
+{
+    if (!c || !p || !payload || len > sizeof(p->bind_req_raw)) {
+        return CNET_E_PROTO;
+    }
+    cbor_r r;
+    cbor_r_init(&r, payload, len);
+    cnet_msg_path_bind mb;
+    cnet_status st = cnet_wire_dec_path_bind(&r, &mb);
+    if (st != CNET_OK) {
+        return st;
+    }
+    if (memcmp(mb.node_id_r, c->node_id, CNET_NODE_ID_LEN) != 0) {
+        send_bind_reject(c, p, CNET_E_NOENT);
+        return CNET_E_NOENT;
+    }
+    cnet_session *s = cnet_sess_find_by_id(c, mb.node_id_i);
+    if (!s || (s->state != CNET_SS_READY && s->state != CNET_SS_GRACE) ||
+        s->auth_mode != CNET_AUTH_PSK || mb.epoch != s->session_epoch) {
+        send_bind_reject(c, p, CNET_E_STATE);
+        return CNET_E_STATE;
+    }
+
+    /* Verify MAC_i BEFORE touching bind_seq_rx or path state */
+    uint8_t exp_mac[CNET_MAC_LEN];
+    cnet_iov iov[2] = {
+        {"cnet-bind-i", 11u},
+        {payload, mb.prefix_len},
+    };
+    (void)cnet_hmac_sha256(s->k_bind, sizeof(s->k_bind), iov, 2u, exp_mac);
+    bool ok = cnet_ct_equal(mb.mac, exp_mac, CNET_MAC_LEN);
+    zero_vol(exp_mac, sizeof(exp_mac));
+    if (!ok) {
+        /* Silent drop on bad MAC (invariant #4) */
+        return CNET_E_AUTH;
+    }
+
+    /* Lost PATH_BIND_OK recovery: resend cached reply if exact match pending confirmation */
+    if (p->state == CNET_PS_BIND_PENDING_CONFIRM && p->session_idx == (int16_t)s->index &&
+        p->bind_seq == mb.bind_seq && memcmp(p->bind_nonce_i, mb.nonce_i, CNET_NONCE_LEN) == 0 &&
+        p->bind_ok_len > 0u) {
+        bool was_enc = p->enc;
+        p->enc = false;
+        (void)cnet_path_send_raw(c, p, CNET_T_PATH_BIND_OK, CNET_QOS(CNET_QOS_RT, 0u),
+                                 p->bind_ok_cache, p->bind_ok_len);
+        p->enc = was_enc;
+        return CNET_OK;
+    }
+
+    /* Strict monotonic bind_seq */
+    if ((int32_t)(mb.bind_seq - s->bind_seq_rx) <= 0) {
+        return CNET_E_AUTH;
+    }
+    if (p->state != CNET_PS_BIND_PENDING_CONFIRM && count_pending_binds(c) >= CNET_MAX_PENDING_BIND) {
+        send_bind_reject(c, p, CNET_E_BUSY);
+        return CNET_E_BUSY;
+    }
+
+    uint16_t sid = cnet_alloc_path_sid(c, s);
+    if (sid == 0u) {
+        send_bind_reject(c, p, CNET_E_FULL);
+        return CNET_E_FULL;
+    }
+
+    s->bind_seq_rx = mb.bind_seq;
+    p->bind_seq = mb.bind_seq;
+    memcpy(p->bind_nonce_i, mb.nonce_i, CNET_NONCE_LEN);
+    memcpy(p->bind_req_raw, payload, len);
+    p->bind_req_len = (uint16_t)len;
+    p->session_idx = (int16_t)s->index;
+    p->initiator = false;
+    p->path_sid = sid;
+
+    uint16_t eff_mf = c->max_frame;
+    if (p->link && p->link->ops && p->link->ops->caps.max_frame_hint > 0u &&
+        p->link->ops->caps.max_frame_hint < eff_mf) {
+        eff_mf = p->link->ops->caps.max_frame_hint;
+    }
+    if (mb.max_frame < eff_mf) {
+        eff_mf = mb.max_frame;
+    }
+    p->path_max_frame = eff_mf;
+
+    cnet_msg_path_bind_ok okm;
+    memset(&okm, 0, sizeof(okm));
+    okm.path_sid = sid;
+    cnet_pal_random(okm.nonce_r, CNET_NONCE_LEN);
+    okm.max_frame = eff_mf;
+    okm.status = CNET_OK;
+    okm.hold_gen = s->hold_gen;
+
+    cbor_w w;
+    cbor_w_init(&w, p->bind_ok_cache, sizeof(p->bind_ok_cache));
+    st = cnet_wire_enc_path_bind_ok_prefix(&w, &okm);
+    if (st != CNET_OK) {
+        return st;
+    }
+    size_t ok_prefix_len = cbor_w_len(&w);
+    cnet_iov riov[3] = {
+        {"cnet-bind-r", 11u},
+        {payload, len},
+        {p->bind_ok_cache, ok_prefix_len},
+    };
+    st = cnet_hmac_sha256(s->k_bind, sizeof(s->k_bind), riov, 3u, okm.mac);
+    if (st != CNET_OK) {
+        return st;
+    }
+    st = cnet_wire_enc_path_bind_mac(&w, okm.mac);
+    if (st != CNET_OK) {
+        return st;
+    }
+    p->bind_ok_len = (uint16_t)cbor_w_len(&w);
+
+    st = cnet_path_derive_keys(p, s->master_secret, mb.nonce_i, okm.nonce_r);
+    if (st != CNET_OK) {
+        return st;
+    }
+
+    p->enc = false;
+    (void)cnet_path_send_raw(c, p, CNET_T_PATH_BIND_OK, CNET_QOS(CNET_QOS_RT, 0u),
+                             p->bind_ok_cache, p->bind_ok_len);
+
+    /* Enable AEAD RX/TX for key confirmation, but DO NOT attach/stop timers yet. */
+    p->enc = true;
+    p->bind_confirmed = false;
+    p->state = CNET_PS_BIND_PENDING_CONFIRM;
+    uint32_t setup_ms = (p->link && p->link->ops && p->link->ops->caps.setup_ms)
+        ? p->link->ops->caps.setup_ms : CNET_HANDSHAKE_TIMEOUT_MS;
+    p->deadline_ms = cnet_pal_now_ms() + setup_ms;
+    return CNET_OK;
+}
+
+cnet_status cnet_hs_on_path_bind_ok(cnet_core *c, cnet_session *s, cnet_path *p,
+                                    const uint8_t *payload, size_t len)
+{
+    if (!c || !s || !p || !payload) {
+        return CNET_E_INVAL;
+    }
+    cbor_r r;
+    cbor_r_init(&r, payload, len);
+    cnet_msg_path_bind_ok okm;
+    cnet_status st = cnet_wire_dec_path_bind_ok(&r, &okm);
+    if (st != CNET_OK) {
+        return st;
+    }
+
+    uint8_t exp_mac[CNET_MAC_LEN];
+    cnet_iov riov[3] = {
+        {"cnet-bind-r", 11u},
+        {p->bind_req_raw, p->bind_req_len},
+        {payload, okm.prefix_len},
+    };
+    (void)cnet_hmac_sha256(s->k_bind, sizeof(s->k_bind), riov, 3u, exp_mac);
+    bool ok = cnet_ct_equal(okm.mac, exp_mac, CNET_MAC_LEN);
+    zero_vol(exp_mac, sizeof(exp_mac));
+    if (!ok) {
+        return CNET_E_AUTH;
+    }
+    if (okm.status != CNET_OK) {
+        return okm.status;
+    }
+
+    if (s->peer_hold_gen_set && okm.hold_gen != s->peer_hold_gen) {
+        s->peer_hold_gen = okm.hold_gen;
+    } else if (!s->peer_hold_gen_set) {
+        s->peer_hold_gen_set = true;
+        s->peer_hold_gen = okm.hold_gen;
+    }
+
+    p->path_sid = okm.path_sid;
+    if (okm.max_frame < p->path_max_frame) {
+        p->path_max_frame = okm.max_frame;
+    }
+    st = cnet_path_derive_keys(p, s->master_secret, p->bind_nonce_i, okm.nonce_r);
+    if (st != CNET_OK) {
+        return st;
+    }
+    p->enc = true;
+    p->bind_confirmed = true;
+    p->bind_req_len = 0u;
+    zero_vol(p->bind_req_raw, sizeof(p->bind_req_raw));
+
+    uint32_t now = cnet_pal_now_ms();
+    bool make_active = (s->active_path_idx < 0);
+    cnet_sess_attach_path(c, s, p, make_active);
+
+    /* Send an immediate authenticated PING so the responder confirms keys within 1 RTT. */
+    p->ping_token++;
+    if (p->ping_token == 0u) {
+        p->ping_token = 1u;
+    }
+    p->ping_sent_ms = now;
+    p->last_ping_ms = now;
+    cnet_msg_ping mp = {p->ping_token, (uint32_t)(p->ctr_rx & 0xFFFFFFFFu), s->hold_gen};
+    uint8_t pbuf[24];
+    cbor_w pw;
+    cbor_w_init(&pw, pbuf, sizeof(pbuf));
+    if (cnet_wire_enc_ping(&pw, &mp) == CNET_OK) {
+        (void)cnet_sess_send_on(c, s, p, CNET_T_PING, CNET_QOS(CNET_QOS_RT, 0u), pbuf, cbor_w_len(&pw));
+    }
+    return CNET_OK;
+}
+
+cnet_status cnet_hs_on_path_bind_reject(cnet_core *c, cnet_path *p, const uint8_t *payload, size_t len)
+{
+    if (!c || !p || !payload) {
+        return CNET_E_INVAL;
+    }
+    cbor_r r;
+    cbor_r_init(&r, payload, len);
+    cnet_status reason = CNET_E_STATE;
+    (void)cnet_wire_dec_close(&r, &reason);
+    CNET_LOGW("hs", "PATH_BIND_REJECT hint (%s) on path %u; trying full handshake",
+              cnet_status_str(reason), (unsigned)p->index);
+
+    /* Spec §5: unauthenticated hint only -> run a fresh full handshake WITHOUT touching existing session/paths */
+    cnet_session *ns = cnet_sess_alloc(c);
+    if (!ns) {
+        cnet_path_close(c, p, CNET_E_FULL, false);
+        return CNET_OK;
+    }
+    uint32_t now = cnet_pal_now_ms();
+    uint32_t setup_ms = (p->link && p->link->ops && p->link->ops->caps.setup_ms)
+        ? p->link->ops->caps.setup_ms : CNET_HANDSHAKE_TIMEOUT_MS;
+    ns->initiator = true;
+    ns->state = CNET_SS_I_WAIT_HELLO_R;
+    ns->hs_deadline_ms = now + (c->cfg.handshake_timeout_ms ? c->cfg.handshake_timeout_ms : setup_ms);
+    ns->last_auth_rx_ms = now;
+    ns->hold_deadline_ms = now + c->hold_ms;
+    ns->session_deadline_ms = now + c->session_ms;
+    ns->active_path_idx = (int16_t)p->index;
+
+    p->session_idx = (int16_t)ns->index;
+    p->state = CNET_PS_HS;
+    p->enc = false;
+    p->path_sid = 0u;
+    p->bind_req_len = 0u;
+    p->deadline_ms = now + setup_ms;
+
+    cnet_status st = cnet_hs_send_hello(c, ns, p);
+    if (st != CNET_OK) {
+        cnet_path_close(c, p, st, false);
+    }
+    return CNET_OK;
+}
+
+/* ---- OFFER / UPDATE / handshake ---- */
 
 static size_t offer_header_len(size_t group_count)
 {
@@ -499,10 +918,12 @@ cnet_status cnet_hs_send_offer(cnet_core *c, cnet_session *s)
         return cnet_sess_send(c, s, CNET_T_OFFER, CNET_QOS(CNET_QOS_REL, 0u), payload, cbor_w_len(&w));
     }
 
-    if (s->peer_max_frame <= CNET_HDR_SIZE + CNET_TAG_SIZE) {
+    cnet_path *ap = cnet_sess_active_path(c, s);
+    uint16_t eff_mf = cnet_sess_path_max_frame(c, s, ap);
+    if (eff_mf <= CNET_HDR_SIZE + CNET_TAG_SIZE) {
         return CNET_E_UNSUPPORTED;
     }
-    size_t limit = (size_t)s->peer_max_frame - CNET_HDR_SIZE - CNET_TAG_SIZE;
+    size_t limit = (size_t)eff_mf - CNET_HDR_SIZE - CNET_TAG_SIZE;
     if (limit > CNET_MAX_PAYLOAD) {
         limit = CNET_MAX_PAYLOAD;
     }
@@ -591,23 +1012,31 @@ void cnet_hs_maybe_ready(cnet_core *c, cnet_session *s)
         }
     }
     if (s->sent_ready && s->got_ready) {
+        uint32_t now = cnet_pal_now_ms();
         s->state = CNET_SS_READY;
-        for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
-            cnet_known_peer *kp = &c->known[i];
-            if (kp->used && (kp->session == (int16_t)s->index ||
-                             (kp->addr.has_node_id &&
-                              memcmp(kp->addr.node_id, s->peer_id, CNET_NODE_ID_LEN) == 0))) {
-                kp->session = (int16_t)s->index;
-                if (kp->backoff_ms > 0u) {
-                    kp->backoff_ms = 1000u;
-                }
+        s->hold_released = false;
+        s->last_auth_rx_ms = now;
+        s->hold_deadline_ms = now + c->hold_ms;
+        s->session_deadline_ms = now + c->session_ms;
+        cnet_path *ap = cnet_sess_active_path(c, s);
+        if (ap) {
+            ap->state = CNET_PS_ACTIVE;
+            ap->stable_since_ms = now;
+            s->sel.active_since = now;
+            if (ap->cand_idx >= 0 && ap->cand_idx < CNET_MAX_CANDS) {
+                cnet_route_cand *cd = &c->cands[ap->cand_idx];
+                cd->proven = true;
+                cd->backoff_lvl = 0u;
+                cd->addr.has_node_id = true;
+                memcpy(cd->addr.node_id, s->peer_id, CNET_NODE_ID_LEN);
             }
         }
-        CNET_LOGI("hs", "session %u ready (%s)", (unsigned)s->index, s->peer_name);
+        CNET_LOGI("hs", "session %u ready (%s, epoch=%u)",
+                  (unsigned)s->index, s->peer_name, (unsigned)s->session_epoch);
     }
 }
 
-static void store_peer_hello(cnet_session *s, const cnet_msg_hello *m)
+static void store_peer_hello(cnet_session *s, cnet_path *p, const cnet_msg_hello *m)
 {
     memcpy(s->peer_id, m->node_id, CNET_NODE_ID_LEN);
     memcpy(s->peer_name, m->name, sizeof(s->peer_name));
@@ -617,20 +1046,23 @@ static void store_peer_hello(cnet_session *s, const cnet_msg_hello *m)
     memcpy(s->peer_hash, m->abil_hash, CNET_HASH_LEN);
     s->peer_auth_modes = m->auth_modes;
     memcpy(s->nonce_peer, m->nonce, CNET_NONCE_LEN);
+    if (p && m->max_frame < p->path_max_frame) {
+        p->path_max_frame = m->max_frame;
+    }
 }
 
-cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
-                             const uint8_t *payload, size_t len)
+cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, cnet_path *p,
+                             const cnet_hdr *h, const uint8_t *payload, size_t len)
 {
-    if (!c || !s || !h) {
+    if (!c || !p || !h) {
         return CNET_E_INVAL;
     }
 
     cbor_r r;
     cbor_r_init(&r, payload, len);
 
-    switch (s->state) {
-    case CNET_SS_R_WAIT_HELLO: {
+    /* Inbound HELLO on an unattached responder path */
+    if (!s) {
         if (h->type != CNET_T_HELLO) {
             return CNET_E_PROTO;
         }
@@ -645,8 +1077,25 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         if (memcmp(m.node_id, c->node_id, CNET_NODE_ID_LEN) == 0) {
             return CNET_E_PROTO;
         }
-        store_peer_hello(s, &m);
-        st = handle_duplicate_sessions(c, s);
+
+        s = cnet_sess_alloc(c);
+        if (!s) {
+            return CNET_E_FULL;
+        }
+        uint32_t now = cnet_pal_now_ms();
+        uint32_t setup_ms = (p->link && p->link->ops && p->link->ops->caps.setup_ms)
+            ? p->link->ops->caps.setup_ms : CNET_HANDSHAKE_TIMEOUT_MS;
+        s->initiator = false;
+        s->state = CNET_SS_R_WAIT_HELLO;
+        s->hs_deadline_ms = now + (c->cfg.handshake_timeout_ms ? c->cfg.handshake_timeout_ms : setup_ms);
+        s->last_auth_rx_ms = now;
+        s->hold_deadline_ms = now + c->hold_ms;
+        s->session_deadline_ms = now + c->session_ms;
+        s->active_path_idx = (int16_t)p->index;
+        p->session_idx = (int16_t)s->index;
+
+        store_peer_hello(s, p, &m);
+        st = handle_duplicate_handshake(c, s);
         if (st != CNET_OK) {
             return st;
         }
@@ -657,12 +1106,9 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         }
         s->auth_mode = mode;
 
-        if (c->next_sid == 0u) {
-            c->next_sid = 1u;
-        }
-        s->sid = c->next_sid++;
-        if (c->next_sid == 0u) {
-            c->next_sid = 1u;
+        p->path_sid = cnet_alloc_path_sid(c, s);
+        if (p->path_sid == 0u) {
+            return CNET_E_FULL;
         }
 
         cnet_pal_random(s->nonce_local, CNET_NONCE_LEN);
@@ -685,7 +1131,7 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         hr.auth_modes = c->cfg.auth_mode;
         memcpy(hr.nonce, s->nonce_local, CNET_NONCE_LEN);
         hr.cache_hit = rx_cache_hit;
-        hr.sid = s->sid;
+        hr.path_sid = p->path_sid;
 
         uint8_t out[256];
         cbor_w w;
@@ -694,7 +1140,7 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         if (st != CNET_OK) {
             return st;
         }
-        st = cnet_sess_send(c, s, CNET_T_HELLO_R, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
+        st = cnet_sess_send_on(c, s, p, CNET_T_HELLO_R, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
         if (st != CNET_OK) {
             return st;
         }
@@ -702,6 +1148,7 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         return CNET_OK;
     }
 
+    switch (s->state) {
     case CNET_SS_I_WAIT_HELLO_R: {
         if (h->type != CNET_T_HELLO_R) {
             return CNET_E_PROTO;
@@ -717,11 +1164,11 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         if (memcmp(m.node_id, c->node_id, CNET_NODE_ID_LEN) == 0) {
             return CNET_E_PROTO;
         }
-        store_peer_hello(s, &m);
-        s->sid = m.sid;
+        store_peer_hello(s, p, &m);
+        p->path_sid = m.path_sid;
         s->peer_cache_hit = m.cache_hit;
 
-        st = handle_duplicate_sessions(c, s);
+        st = handle_duplicate_handshake(c, s);
         if (st != CNET_OK) {
             return st;
         }
@@ -751,7 +1198,7 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         if (st != CNET_OK) {
             return st;
         }
-        st = cnet_sess_send(c, s, CNET_T_AUTH, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
+        st = cnet_sess_send_on(c, s, p, CNET_T_AUTH, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
         if (st != CNET_OK) {
             return st;
         }
@@ -780,16 +1227,17 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
             uint8_t exp_mac[CNET_MAC_LEN];
             cnet_hs_compute_mac(s, c->cfg.psk, c->cfg.psk_len, true, c->node_id, exp_mac);
             bool ok = cnet_ct_equal(m.mac, exp_mac, CNET_MAC_LEN);
-            volatile uint8_t *vp = exp_mac;
-            for (size_t i = 0u; i < sizeof(exp_mac); i++) {
-                vp[i] = 0u;
-            }
+            zero_vol(exp_mac, sizeof(exp_mac));
             if (!ok) {
                 return CNET_E_AUTH;
             }
+            st = replace_authenticated_old_sessions(c, s);
+            if (st != CNET_OK) {
+                return st;
+            }
             s->trust = 1u;
             cnet_hs_compute_mac(s, c->cfg.psk, c->cfg.psk_len, false, c->node_id, aok.mac);
-            st = cnet_hs_derive_keys(s, c->cfg.psk, c->cfg.psk_len);
+            st = cnet_hs_derive_keys(s, p, c->cfg.psk, c->cfg.psk_len);
             if (st != CNET_OK) {
                 return st;
             }
@@ -805,13 +1253,12 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
         if (st != CNET_OK) {
             return st;
         }
-        st = cnet_sess_send(c, s, CNET_T_AUTH_OK, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
+        st = cnet_sess_send_on(c, s, p, CNET_T_AUTH_OK, CNET_QOS(CNET_QOS_REL, 0u), out, cbor_w_len(&w));
         if (st != CNET_OK) {
             return st;
         }
 
-        /* Enable encryption for OFFER and all subsequent frames */
-        s->enc = (s->auth_mode == CNET_AUTH_PSK);
+        p->enc = (s->auth_mode == CNET_AUTH_PSK);
         s->state = CNET_SS_OFFERING;
         return cnet_hs_send_offer(c, s);
     }
@@ -832,18 +1279,19 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
             uint8_t exp_mac[CNET_MAC_LEN];
             cnet_hs_compute_mac(s, c->cfg.psk, c->cfg.psk_len, false, c->node_id, exp_mac);
             bool ok = cnet_ct_equal(m.mac, exp_mac, CNET_MAC_LEN);
-            volatile uint8_t *vp = exp_mac;
-            for (size_t i = 0u; i < sizeof(exp_mac); i++) {
-                vp[i] = 0u;
-            }
+            zero_vol(exp_mac, sizeof(exp_mac));
             if (!ok) {
                 return CNET_E_AUTH;
             }
-            st = cnet_hs_derive_keys(s, c->cfg.psk, c->cfg.psk_len);
+            st = replace_authenticated_old_sessions(c, s);
             if (st != CNET_OK) {
                 return st;
             }
-            s->enc = true;
+            st = cnet_hs_derive_keys(s, p, c->cfg.psk, c->cfg.psk_len);
+            if (st != CNET_OK) {
+                return st;
+            }
+            p->enc = true;
         }
         s->trust = m.trust;
         s->state = CNET_SS_OFFERING;
@@ -923,8 +1371,8 @@ cnet_status cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h,
                 if (st != CNET_OK) {
                     return st;
                 }
-                st = cnet_sess_send(c, s, CNET_T_OFFER_ACK, CNET_QOS(CNET_QOS_REL, 0u),
-                                    ack, cbor_w_len(&aw));
+                st = cnet_sess_send_on(c, s, p, CNET_T_OFFER_ACK, CNET_QOS(CNET_QOS_REL, 0u),
+                                       ack, cbor_w_len(&aw));
                 if (st != CNET_OK) {
                     return st;
                 }
@@ -1080,7 +1528,6 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
         return st;
     }
 
-    /* Remove removed aids from s->peer_abil and defensively strip from s->peer_inst */
     for (uint8_t ri = 0u; ri < mu.n_removed; ri++) {
         uint16_t r_aid = mu.removed[ri];
         for (uint8_t pi = 0u; pi < s->n_peer_abil;) {
@@ -1108,7 +1555,6 @@ cnet_status cnet_hs_on_update(cnet_core *c, cnet_session *s, cbor_r *r)
         }
     }
 
-    /* Remove removed instances from s->peer_inst */
     for (uint8_t ri = 0u; ri < mu.n_removed_insts; ri++) {
         uint16_t r_id = mu.removed_insts[ri];
         for (uint8_t ii = 0u; ii < s->n_peer_inst;) {
@@ -1281,8 +1727,10 @@ cnet_status cnet_hs_send_update_all(cnet_core *c)
             st = cnet_inst_encode_descriptor(&c->abil, added_inst_slots[k], new_mask, &w);
         }
 
-        size_t wire_len = cbor_w_len(&w) + CNET_HDR_SIZE + (s->enc ? CNET_TAG_SIZE : 0u);
-        size_t peer_lim = (s->peer_max_frame > 0u && s->peer_max_frame < c->max_frame) ? s->peer_max_frame : c->max_frame;
+        cnet_path *ap = cnet_sess_active_path(c, s);
+        bool is_enc = ap ? ap->enc : (s->auth_mode == CNET_AUTH_PSK);
+        size_t wire_len = cbor_w_len(&w) + CNET_HDR_SIZE + (is_enc ? CNET_TAG_SIZE : 0u);
+        size_t peer_lim = cnet_sess_path_max_frame(c, s, ap);
         if (st != CNET_OK || !cbor_w_ok(&w) || wire_len > peer_lim) {
             cnet_sess_close(c, s, CNET_E_UNSUPPORTED, true);
             continue;

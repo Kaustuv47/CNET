@@ -60,14 +60,21 @@ static void mdns_browse_task(void *arg)
         esp_err_t err = mdns_query_ptr("_cnet", "_tcp", 2000, 8, &results);
         if (err == ESP_OK && results) {
             for (mdns_result_t *r = results; r != NULL; r = r->next) {
-                if (!r->addr || r->addr->addr.type != ESP_IPADDR_TYPE_V4) {
+                mdns_ip_addr_t *v4 = NULL;
+                for (mdns_ip_addr_t *ip = r->addr; ip != NULL; ip = ip->next) {
+                    if (ip->addr.type == ESP_IPADDR_TYPE_V4) {
+                        v4 = ip;
+                        break;
+                    }
+                }
+                if (!v4) {
                     continue;
                 }
                 cnet_addr a;
                 memset(&a, 0, sizeof(a));
                 a.kind = 1u;
                 a.len = 6u;
-                memcpy(a.bytes, &r->addr->addr.u_addr.ip4.addr, 4u);
+                memcpy(a.bytes, &v4->addr.u_addr.ip4.addr, 4u);
                 uint16_t pbe = htons(r->port);
                 memcpy(a.bytes + 4u, &pbe, 2u);
 

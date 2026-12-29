@@ -47,14 +47,15 @@ void cnet_pool_deinit(void)
     }
 }
 
-cnet_blk *cnet_blk_alloc(void)
+static cnet_blk *blk_alloc_internal(bool allow_reserved)
 {
     if (!s_pool_inited || !s_pool_mtx) {
         return NULL;
     }
+    size_t floor = allow_reserved ? 0u : (size_t)CNET_RESERVED_CTRL_BLKS;
     cnet_blk *out = NULL;
     cnet_pal_mutex_lock(s_pool_mtx);
-    if (s_free_top > 0u) {
+    if (s_free_top > floor) {
         uint16_t idx = s_free_stack[--s_free_top];
         s_in_use[idx] = true;
         s_blks[idx].len = 0u;
@@ -62,6 +63,16 @@ cnet_blk *cnet_blk_alloc(void)
     }
     cnet_pal_mutex_unlock(s_pool_mtx);
     return out;
+}
+
+cnet_blk *cnet_blk_alloc(void)
+{
+    return blk_alloc_internal(false);
+}
+
+cnet_blk *cnet_blk_alloc_ctrl(void)
+{
+    return blk_alloc_internal(true);
 }
 
 void cnet_blk_free(cnet_blk *b)

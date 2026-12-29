@@ -1,94 +1,243 @@
-/* cnet_session.h - per-peer session: handshake, framing, encryption, calls, keepalive.
- * ALL functions here run on the core thread only. State machine: SDS section 6. */
+/* cnet_session.h - logical per-peer session decoupled from disposable transport paths (CNET v5).
+ * ALL functions here run on the core thread only. Spec: docs/MULTIPATH_V5.md (revision 4). */
 #ifndef CNET_SESSION_H
 #define CNET_SESSION_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdbool.h>
-#include "cnet_config.h"
-#include "cnet_status.h"
-#include "cnet_frame.h"
+
 #include "cnet_abil.h"
+#include "cnet_config.h"
+#include "cnet_frame.h"
+#include "cnet_path_sel.h"
+#include "cnet_pool.h"
+#include "cnet_status.h"
 #include "cnet_wire.h"
 
 typedef struct cnet_core cnet_core;
 
 typedef enum {
     CNET_SS_FREE = 0,
-    CNET_SS_I_WAIT_HELLO_R,    /* initiator sent HELLO */
-    CNET_SS_R_WAIT_HELLO,      /* responder accepted a connection */
-    CNET_SS_R_WAIT_AUTH,       /* responder sent HELLO_R */
-    CNET_SS_I_WAIT_AUTH_OK,    /* initiator sent AUTH */
-    CNET_SS_OFFERING,          /* keys derived; exchanging OFFER / OFFER_ACK / READY */
-    CNET_SS_READY,             /* both READY frames exchanged; CALL/EVENT allowed */
+    CNET_SS_I_WAIT_HELLO_R,
+    CNET_SS_R_WAIT_HELLO,
+    CNET_SS_R_WAIT_AUTH,
+    CNET_SS_I_WAIT_AUTH_OK,
+    CNET_SS_OFFERING,
+    CNET_SS_READY,
+    CNET_SS_GRACE,             /* all paths down; keys/calls retained until session_ms */
     CNET_SS_CLOSING
 } cnet_sstate;
+
+typedef enum {
+    CNET_PS_IDLE = 0,
+    CNET_PS_DIALING,
+    CNET_PS_WHO_WAIT,
+    CNET_PS_BIND_WAIT_OK,
+    CNET_PS_BIND_PENDING_CONFIRM,
+    CNET_PS_HS,
+    CNET_PS_STANDBY,
+    CNET_PS_ACTIVE,
+    CNET_PS_DRAINING,
+    CNET_PS_BACKOFF
+} cnet_pstate;
 
 /* result callback for outgoing calls; results_cbor is one encoded array, valid only during the callback */
 typedef void (*cnet_call_cb)(void *user, cnet_status st, const uint8_t *results_cbor, size_t n);
 
 typedef struct cnet_call_out {
     bool         used;
+    bool         mutating;
+    bool         sealed_once;
+    bool         acked;
+    uint16_t     aid;
+    uint16_t     inst;
+    uint8_t      op_id;
     uint32_t     call_id;
     uint32_t     deadline_abs_ms;
+    uint32_t     sent_ms;
+    uint32_t     rto_due_ms;
+    uint16_t     sent_path_idx;
+    uint32_t     sent_path_gen;
+    cnet_blk    *retx_blk;      /* encoded CALL payload kept for failover retransmit */
     cnet_call_cb cb;
     void        *user;
 } cnet_call_out;
 
 typedef struct cnet_call_in {
     bool     used;
+    bool     blocking;
+    bool     mutating;
+    bool     ack_sent;
     uint32_t call_id;
+    uint32_t start_ms;
     uint32_t deadline_abs_ms;
-    bool     blocking;          /* executing on a worker; completion arrives as CNET_EV_CALL_DONE */
+    int16_t  reply_path_idx;
+    uint32_t reply_path_gen;
 } cnet_call_in;
+
+typedef struct cnet_reply_slot {
+    bool        used;
+    bool        in_flight;
+    uint32_t    call_id;
+    uint32_t    done_ms;
+    cnet_status status;
+    uint8_t     inline_len;
+    bool        result_truncated;
+    uint8_t     inline_res[32];
+} cnet_reply_slot;
+
+typedef struct cnet_last_mut {
+    bool     used;
+    uint16_t aid;
+    uint16_t inst;
+    uint32_t call_id;
+} cnet_last_mut;
 
 typedef struct cnet_sent_inst {
     uint16_t id;
     uint32_t abil_mask;
 } cnet_sent_inst;
 
+#define CNET_TX_LANE_RT   0u
+#define CNET_TX_LANE_REL  1u
+#define CNET_TX_LANE_BULK 2u
+#define CNET_TX_LANE_EVT  3u
+#define CNET_TX_NUM_LANES 4u
+
+#ifdef CNET_PROFILE_LITE
+#  define CNET_TXQ_CAP 4u
+#else
+#  define CNET_TXQ_CAP 16u
+#endif
+
+typedef struct cnet_tx_item {
+    uint8_t   type;
+    uint8_t   qos;
+    int16_t   path_pin;         /* -1 = active path; >= 0 = pinned path index */
+    uint32_t  path_pin_gen;
+    uint32_t  call_id;
+    uint16_t  out_call_slot;    /* 0xFFFF = not tied to out_calls */
+    cnet_blk *blk;
+} cnet_tx_item;
+
+typedef struct cnet_tx_lane {
+    cnet_tx_item items[CNET_TXQ_CAP];
+    uint8_t      head;
+    uint8_t      tail;
+    uint8_t      len;
+} cnet_tx_lane;
+
+typedef struct cnet_path {
+    cnet_pstate state;
+    uint16_t    index;
+    uint32_t    gen;
+    int16_t     session_idx;    /* -1 if unattached */
+    int16_t     cand_idx;       /* -1 if inbound unknown */
+    cnet_link  *link;
+    void       *conn;
+    bool        initiator;
+    uint16_t    path_sid;
+    uint16_t    path_max_frame;
+    bool        enc;
+    uint8_t     k_tx[CNET_AEAD_KEY_LEN], k_rx[CNET_AEAD_KEY_LEN];
+    uint8_t     iv_tx[CNET_AEAD_IV_LEN], iv_rx[CNET_AEAD_IV_LEN];
+    uint64_t    ctr_tx, ctr_rx;
+    uint64_t    rx_replay_hi;
+    uint64_t    rx_replay_mask;
+    uint8_t     auth_fail_cnt;
+
+    /* PATH_BIND state */
+    uint32_t    bind_seq;
+    uint8_t     bind_nonce_i[CNET_NONCE_LEN];
+    uint8_t     bind_req_raw[128];
+    uint16_t    bind_req_len;
+    uint8_t     bind_ok_cache[128];
+    uint16_t    bind_ok_len;
+    bool        bind_confirmed;
+    uint32_t    bind_due_ms;
+
+    /* liveness & health */
+    uint32_t    deadline_ms;
+    uint32_t    last_rx_ms;
+    uint32_t    last_ping_ms;
+    uint32_t    ping_sent_ms;
+    uint32_t    standby_probe_ms;
+    uint8_t     missed_pongs;
+    uint32_t    ping_token;
+    uint32_t    ping_tx_seq[2];
+    uint32_t    peer_rx_high_seq;
+    uint8_t     stalled_probes;
+    uint32_t    stable_since_ms;
+    uint8_t     health;
+    uint16_t    reliability;
+    bool        rtt_inited;
+    int32_t     srtt8;
+    int32_t     rttvar4;
+
+    /* reassembly buffer borrowed from cnet_pool */
+    cnet_blk   *rx_blk;
+    cnet_rx     rx;
+} cnet_path;
+
 typedef struct cnet_session {
     /* identity of the slot */
-    cnet_sstate  state;
-    uint16_t     index;         /* slot index (the 'session' value plugins see) */
-    uint32_t     gen;           /* incremented every time the slot is reused */
-    bool         initiator;
-    cnet_link   *link;
-    void        *conn;
-    uint16_t     sid;           /* chosen by the responder */
-    uint32_t     hs_deadline_ms;
+    cnet_sstate    state;
+    uint16_t       index;
+    uint32_t       gen;
+    uint32_t       session_epoch;
+    bool           initiator;
+    uint32_t       hs_deadline_ms;
+    int16_t        active_path_idx;
+    cnet_sel       sel;
 
     /* peer identity (from HELLO / HELLO_R) */
-    uint8_t      peer_id[CNET_NODE_ID_LEN];
-    char         peer_name[CNET_NAME_MAX + 1];
-    uint8_t      peer_profile;
-    uint16_t     peer_max_frame;
-    uint32_t     peer_features;
-    uint8_t      peer_hash[CNET_HASH_LEN];
-    uint8_t      peer_auth_modes;
-    uint8_t      nonce_local[CNET_NONCE_LEN];
-    uint8_t      nonce_peer[CNET_NONCE_LEN];
-    bool         peer_cache_hit;        /* peer already holds a set matching our advertised hash (HELLO_R/AUTH) */
+    uint8_t        peer_id[CNET_NODE_ID_LEN];
+    char           peer_name[CNET_NAME_MAX + 1];
+    uint8_t        peer_profile;
+    uint16_t       peer_max_frame;
+    uint32_t       peer_features;
+    uint8_t        peer_hash[CNET_HASH_LEN];
+    uint8_t        peer_auth_modes;
+    uint8_t        nonce_local[CNET_NONCE_LEN];
+    uint8_t        nonce_peer[CNET_NONCE_LEN];
+    bool           peer_cache_hit;
 
-    /* crypto and counters (one 64-bit counter per direction counts EVERY frame, plain or encrypted) */
-    uint8_t      auth_mode;             /* negotiated: CNET_AUTH_NONE or CNET_AUTH_PSK */
-    bool         enc;
-    uint8_t      k_tx[CNET_AEAD_KEY_LEN], k_rx[CNET_AEAD_KEY_LEN];
-    uint8_t      iv_tx[CNET_AEAD_IV_LEN], iv_rx[CNET_AEAD_IV_LEN];
-    uint64_t     ctr_tx, ctr_rx;
-    uint8_t      trust;                 /* 0 unpaired, 1 paired */
+    /* session-level crypto (master secret for PATH_BIND) */
+    uint8_t        auth_mode;
+    uint8_t        trust;
+    uint8_t        master_secret[32];
+    uint8_t        k_bind[32];
+    uint32_t       bind_seq_tx;
+    uint32_t       bind_seq_rx;
 
-    /* handshake progress (see SDS 6.3) */
-    uint8_t      own_chunks_total;      /* OFFER frames we must send */
-    uint8_t      peer_chunks_seen, peer_chunks_total;
-    bool         rx_offer_done, tx_offer_acked, sent_ready, got_ready;
+    /* path control */
+    uint32_t       ctrl_seq_tx;
+    uint32_t       ctrl_seq_rx;
+    uint32_t       ctrl_pending_seq;
+    uint16_t       ctrl_pending_sid;
+    uint32_t       ctrl_due_ms;
+    bool           ctrl_pending;
+
+    /* safety vs session liveness timers */
+    uint32_t       last_auth_rx_ms;
+    uint32_t       hold_deadline_ms;
+    uint32_t       session_deadline_ms;
+    uint32_t       hold_gen;
+    uint32_t       peer_hold_gen;
+    bool           hold_released;
+    bool           peer_hold_gen_set;
+
+    /* handshake progress */
+    uint8_t        own_chunks_total;
+    uint8_t        peer_chunks_seen, peer_chunks_total;
+    bool           rx_offer_done, tx_offer_acked, sent_ready, got_ready;
 
     /* what we export to this peer */
-    uint32_t       exported_mask;         /* bit i = local ability slot i is visible to the peer */
-    uint32_t       ro_mask;               /* bit i = that ability is read-only for this peer */
-    uint8_t        own_hash[CNET_HASH_LEN];     /* hash of the set exported to THIS peer (goes in OFFER) */
-    uint8_t        adv_hash[CNET_HASH_LEN];     /* advisory hash we put in HELLO / HELLO_R */
+    uint32_t       exported_mask;
+    uint32_t       ro_mask;
+    uint8_t        own_hash[CNET_HASH_LEN];
+    uint8_t        adv_hash[CNET_HASH_LEN];
     cnet_sent_inst sent_insts[CNET_MAX_LOCAL_INSTANCES];
     uint8_t        n_sent_insts;
     uint32_t       sent_abil_ver;
@@ -99,56 +248,81 @@ typedef struct cnet_session {
     cnet_peer_inst peer_inst[CNET_MAX_PEER_INSTANCES];
     uint8_t        n_peer_inst;
 #if CNET_KEEP_PEER_DESC
-    uint8_t     *peer_desc;             /* heap copy of the concatenated raw descriptors (FULL only) */
-    size_t       peer_desc_len;
+    uint8_t       *peer_desc;
+    size_t         peer_desc_len;
 #endif
 
-    /* calls */
-    cnet_call_out out_calls[CNET_MAX_CALLS];
-    cnet_call_in  in_calls[CNET_MAX_CALLS];
-    uint32_t      next_call_id;
+    /* calls & exactly-once window */
+    cnet_call_out   out_calls[CNET_MAX_CALLS];
+    cnet_call_in    in_calls[CNET_MAX_CALLS];
+    cnet_reply_slot reply_slots[CNET_DEDUP_SLOTS];
+    cnet_callwin    cw;
+    cnet_last_mut   last_mut[CNET_MAX_LAST_MUT];
+    uint32_t        next_call_id;
 
-    /* liveness */
-    uint32_t     last_rx_ms, last_tx_ms;
-    uint8_t      missed_pongs;
-    uint32_t     ping_token;
+    /* session TX lanes (unsealed) */
+    cnet_tx_lane    lanes[CNET_TX_NUM_LANES];
+    uint8_t         lane1_burst;
+    uint32_t        missed_events;
 
-    /* framing buffers */
-    cnet_rx      rx;
-    uint8_t      rx_buf[CNET_MAX_FRAME];
-    uint8_t      tx_buf[CNET_MAX_FRAME];
+    /* duplicate node_id detection */
+    uint32_t        dup_epoch_times[3];
+    uint8_t         dup_epoch_cnt;
 } cnet_session;
 
-/* ---- lifecycle ---- */
-cnet_session *cnet_sess_alloc(cnet_core *c);                 /* NULL if CNET_MAX_SESSIONS reached */
-/* Called on CNET_EV_CONN_UP. Initiator: sends HELLO. Responder: waits for HELLO. */
+/* ---- path helpers ---- */
+cnet_path    *cnet_path_alloc(cnet_core *c);
+void          cnet_path_free(cnet_core *c, cnet_path *p);
+cnet_path    *cnet_path_by_conn(cnet_core *c, cnet_link *l, void *conn);
+cnet_path    *cnet_path_by_sid(cnet_core *c, const cnet_session *s, uint16_t sid);
+cnet_path    *cnet_sess_active_path(cnet_core *c, const cnet_session *s);
+const cnet_link *cnet_sess_active_link(cnet_core *c, const cnet_session *s);
+uint16_t      cnet_sess_path_max_frame(const cnet_core *c, const cnet_session *s, const cnet_path *p);
+void          cnet_path_close(cnet_core *c, cnet_path *p, cnet_status reason, bool notify_peer);
+bool          cnet_sess_is_owner(const cnet_core *c, const cnet_session *s);
+uint16_t      cnet_alloc_path_sid(const cnet_core *c, const cnet_session *s);
+
+/* ---- session lifecycle ---- */
+cnet_session *cnet_sess_alloc(cnet_core *c);
 cnet_status   cnet_sess_open(cnet_core *c, cnet_link *link, void *conn, bool initiator, const cnet_addr *remote);
-/* Feed bytes from the link (CNET_EV_RX). Reassembles, decrypts, checks counters, dispatches to the handlers. */
-void          cnet_sess_on_bytes(cnet_core *c, cnet_session *s, const uint8_t *d, size_t n);
-/* Fails outgoing calls with CNET_E_PEERLOST, calls plugin on_peer_lost hooks, closes the connection, frees the slot.
- * If notify_peer, first sends CLOSE(reason) (best effort). Idempotent. */
+void          cnet_path_on_bytes(cnet_core *c, cnet_path *p, const uint8_t *d, size_t n);
 void          cnet_sess_close(cnet_core *c, cnet_session *s, cnet_status reason, bool notify_peer);
-/* Housekeeping every CNET_TICK_MS: handshake timeout, keepalive PING, missed-PONG detection, call deadlines. */
+void          cnet_sess_release_holds(cnet_core *c, cnet_session *s);
 void          cnet_sess_tick(cnet_core *c, cnet_session *s, uint32_t now_ms);
-cnet_session *cnet_sess_find_by_name(cnet_core *c, const char *peer_name);   /* READY sessions only */
+cnet_session *cnet_sess_find_by_name(cnet_core *c, const char *peer_name);
+cnet_session *cnet_sess_find_by_id(cnet_core *c, const uint8_t peer_id[CNET_NODE_ID_LEN]);
+void          cnet_sess_attach_path(cnet_core *c, cnet_session *s, cnet_path *p, bool make_active);
+void          cnet_sess_reconcile_paths(cnet_core *c, cnet_session *s, uint32_t now_ms);
+void          cnet_sess_flush_tx(cnet_core *c, cnet_session *s);
 
 /* ---- framing ---- */
-/* Builds header + payload (+ tag if s->enc), increments ctr_tx, and sends through the link.
- * CNET_E_OVERFLOW if the frame exceeds peer_max_frame; CNET_E_BUSY if the link refuses. */
+cnet_status   cnet_path_send_raw(cnet_core *c, cnet_path *p, uint8_t type, uint8_t qos,
+                                 const uint8_t *payload, size_t len);
 cnet_status   cnet_sess_send(cnet_core *c, cnet_session *s, uint8_t type, uint8_t qos,
                              const uint8_t *payload, size_t len);
+cnet_status   cnet_sess_send_on(cnet_core *c, cnet_session *s, cnet_path *pin,
+                                uint8_t type, uint8_t qos, const uint8_t *payload, size_t len);
+cnet_status   cnet_sess_send_call(cnet_core *c, cnet_session *s, cnet_path *pin, uint8_t qos,
+                                  uint32_t call_id, uint16_t out_call_slot,
+                                  const uint8_t *payload, size_t len);
 
-/* ---- handshake (cnet_hs.c) ---- */
-cnet_status   cnet_hs_send_hello(cnet_core *c, cnet_session *s);
-cnet_status   cnet_hs_on_frame(cnet_core *c, cnet_session *s, const cnet_hdr *h, const uint8_t *payload, size_t len);
-/* psk path: mac = HMAC(psk, "cnet-auth-<i|r>" || nonce_i || nonce_r || id_i || id_r) */
+/* ---- handshake & PATH_BIND (cnet_hs.c) ---- */
+cnet_status   cnet_hs_send_hello(cnet_core *c, cnet_session *s, cnet_path *p);
+cnet_status   cnet_hs_send_path_bind(cnet_core *c, cnet_session *s, cnet_path *p);
+cnet_status   cnet_hs_on_path_bind(cnet_core *c, cnet_path *p, const uint8_t *payload, size_t len);
+cnet_status   cnet_hs_on_path_bind_ok(cnet_core *c, cnet_session *s, cnet_path *p,
+                                      const uint8_t *payload, size_t len);
+cnet_status   cnet_hs_on_path_bind_reject(cnet_core *c, cnet_path *p, const uint8_t *payload, size_t len);
+cnet_status   cnet_hs_on_frame(cnet_core *c, cnet_session *s, cnet_path *p,
+                               const cnet_hdr *h, const uint8_t *payload, size_t len);
 void          cnet_hs_compute_mac(const cnet_session *s, const uint8_t *psk, size_t psk_len, bool for_initiator,
                                   const uint8_t self_id[CNET_NODE_ID_LEN], uint8_t out[CNET_MAC_LEN]);
-/* HKDF-Extract(salt = nonce_i || nonce_r, ikm = psk); Expand with infos "cnet-key-i2r","cnet-key-r2i" (16 B),
- * "cnet-iv-i2r","cnet-iv-r2i" (4 B). Fills k_tx/k_rx/iv_tx/iv_rx according to s->initiator. */
-cnet_status   cnet_hs_derive_keys(cnet_session *s, const uint8_t *psk, size_t psk_len);
-cnet_status   cnet_hs_send_offer(cnet_core *c, cnet_session *s);   /* plans chunks for peer_max_frame, sends all */
-void          cnet_hs_maybe_ready(cnet_core *c, cnet_session *s);  /* sends READY / opens the session when conditions hold */
+cnet_status   cnet_hs_derive_keys(cnet_session *s, cnet_path *p, const uint8_t *psk, size_t psk_len);
+cnet_status   cnet_path_derive_keys(cnet_path *p, const uint8_t master_secret[32],
+                                    const uint8_t nonce_i[CNET_NONCE_LEN],
+                                    const uint8_t nonce_r[CNET_NONCE_LEN]);
+cnet_status   cnet_hs_send_offer(cnet_core *c, cnet_session *s);
+void          cnet_hs_maybe_ready(cnet_core *c, cnet_session *s);
 
 /* ---- peer table helpers ---- */
 const cnet_peer_abil *cnet_peer_find_ability(const cnet_session *s, const char *name);

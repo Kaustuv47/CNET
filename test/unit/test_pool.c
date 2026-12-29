@@ -18,8 +18,9 @@ static void test_pool_exhaust_and_free(void)
 {
     TEST_ASSERT_EQUAL_size_t(CNET_BLK_COUNT, cnet_pool_available());
     cnet_blk *ptrs[CNET_BLK_COUNT];
+    const size_t normal_cap = CNET_BLK_COUNT - CNET_RESERVED_CTRL_BLKS;
 
-    for (size_t i = 0; i < CNET_BLK_COUNT; i++) {
+    for (size_t i = 0; i < normal_cap; i++) {
         ptrs[i] = cnet_blk_alloc();
         TEST_ASSERT_NOT_NULL(ptrs[i]);
         TEST_ASSERT_EQUAL_UINT16(0, ptrs[i]->len);
@@ -27,21 +28,33 @@ static void test_pool_exhaust_and_free(void)
         TEST_ASSERT_EQUAL_size_t(CNET_BLK_COUNT - 1u - i, cnet_pool_available());
     }
     TEST_ASSERT_NULL(cnet_blk_alloc());
-    TEST_ASSERT_EQUAL_size_t(0u, cnet_pool_available());
+    TEST_ASSERT_EQUAL_size_t(CNET_RESERVED_CTRL_BLKS, cnet_pool_available());
 
     cnet_blk_free(NULL);
-    TEST_ASSERT_EQUAL_size_t(0u, cnet_pool_available());
+    TEST_ASSERT_EQUAL_size_t(CNET_RESERVED_CTRL_BLKS, cnet_pool_available());
 
     cnet_blk_free(ptrs[0]);
-    TEST_ASSERT_EQUAL_size_t(1u, cnet_pool_available());
+    TEST_ASSERT_EQUAL_size_t(CNET_RESERVED_CTRL_BLKS + 1u, cnet_pool_available());
 
     cnet_blk *again = cnet_blk_alloc();
     TEST_ASSERT_NOT_NULL(again);
     TEST_ASSERT_EQUAL_UINT16(0, again->len);
+    TEST_ASSERT_EQUAL_size_t(CNET_RESERVED_CTRL_BLKS, cnet_pool_available());
+
+    /* Reserved control blocks remain available after normal pool exhaustion */
+    cnet_blk *ctrl[CNET_RESERVED_CTRL_BLKS];
+    for (size_t k = 0; k < CNET_RESERVED_CTRL_BLKS; k++) {
+        ctrl[k] = cnet_blk_alloc_ctrl();
+        TEST_ASSERT_NOT_NULL(ctrl[k]);
+    }
+    TEST_ASSERT_NULL(cnet_blk_alloc_ctrl());
     TEST_ASSERT_EQUAL_size_t(0u, cnet_pool_available());
+    for (size_t k = 0; k < CNET_RESERVED_CTRL_BLKS; k++) {
+        cnet_blk_free(ctrl[k]);
+    }
 
     cnet_blk_free(again);
-    for (size_t i = 1; i < CNET_BLK_COUNT; i++) {
+    for (size_t i = 1; i < normal_cap; i++) {
         cnet_blk_free(ptrs[i]);
     }
     TEST_ASSERT_EQUAL_size_t(CNET_BLK_COUNT, cnet_pool_available());

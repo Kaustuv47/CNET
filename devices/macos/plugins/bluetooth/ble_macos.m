@@ -1076,6 +1076,26 @@ cnet_status ble_macos_connect(ble_macos_ctx *ctx, const cnet_addr *peer)
     return CNET_OK;
 }
 
+size_t ble_macos_writable(void *conn)
+{
+    if (!conn) {
+        return 0u;
+    }
+    ble_conn_slot *slot = (ble_conn_slot *)conn;
+    ble_macos_ctx *ctx = slot->owner;
+    if (!ctx || slot < &ctx->slots[0] || slot >= &ctx->slots[CNET_BLE_MAX_SLOTS]) {
+        return 0u;
+    }
+    size_t avail = 0u;
+    pthread_mutex_lock(&ctx->mtx);
+    if (!ctx->stopped && slot->in_use && slot->ready && !slot->closing && slot->cb_connected &&
+        slot->tx_len < CNET_BLE_TX_CAP) {
+        avail = CNET_BLE_TX_CAP - slot->tx_len;
+    }
+    pthread_mutex_unlock(&ctx->mtx);
+    return avail;
+}
+
 cnet_status ble_macos_send(void *conn, const uint8_t *data, size_t n)
 {
     if (!conn || (!data && n > 0u)) {

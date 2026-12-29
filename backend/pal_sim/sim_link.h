@@ -27,6 +27,8 @@ struct sim_link_ep {
     sim_link_pair   *pair;
     const cnet_host *host;
     cnet_link       *link;
+    cnet_link_ops    ops;
+    bool             has_custom_ops;
     bool             opened;
     size_t           tx_busy_remaining;
     cnet_addr        self_addr;
@@ -46,6 +48,7 @@ struct sim_link_pair {
 };
 
 void sim_link_pair_init(sim_link_pair *pair);
+void sim_link_set_caps(sim_link_ep *ep, const char *name, const cnet_link_caps *caps);
 void sim_link_set_chunk_size(sim_link_pair *pair, size_t chunk_sz);
 void sim_link_set_tx_busy(sim_link_ep *ep, size_t count);
 void sim_link_set_tap(sim_link_pair *pair, sim_link_tap_fn fn, void *user);

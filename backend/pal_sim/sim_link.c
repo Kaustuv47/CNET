@@ -150,6 +150,15 @@ static void sim_disconnect(void *conn)
     }
 }
 
+static size_t sim_writable(void *conn)
+{
+    sim_conn *c = (sim_conn *)conn;
+    if (!c || !c->used || !c->up || !c->peer || !c->peer->used || !c->peer->up) {
+        return 0u;
+    }
+    return (c->peer->rx_count < SIM_LINK_BUF_CAP) ? (SIM_LINK_BUF_CAP - c->peer->rx_count) : 0u;
+}
+
 static uint16_t sim_max_chunk(void *conn)
 {
     (void)conn;
@@ -159,9 +168,26 @@ static uint16_t sim_max_chunk(void *conn)
 static const cnet_link_ops s_sim_link_ops = {
     .struct_size = sizeof(cnet_link_ops),
     .name = "sim-link",
+    .caps = {
+        .base_pref = 220u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 1u,
+        .power_units = 1u,
+        .dial_delay_ms = 0u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = 0u,
+        .bw_kbps = 10000u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     .open = sim_open,
     .close = sim_close,
     .connect = sim_connect,
+    .writable = sim_writable,
     .send = sim_send,
     .disconnect = sim_disconnect,
     .max_chunk = sim_max_chunk,
@@ -180,6 +206,8 @@ void sim_link_pair_init(sim_link_pair *pair)
     memset(pair, 0, sizeof(*pair));
     pair->a.pair = pair;
     pair->b.pair = pair;
+    pair->a.ops = s_sim_link_ops;
+    pair->b.ops = s_sim_link_ops;
     pair->a.self_addr.kind = 1u;
     pair->a.self_addr.len = 6u;
     pair->a.self_addr.bytes[0] = 10u;
@@ -188,6 +216,21 @@ void sim_link_pair_init(sim_link_pair *pair)
     pair->b.self_addr.len = 6u;
     pair->b.self_addr.bytes[0] = 10u;
     pair->b.self_addr.bytes[3] = 2u;
+}
+
+void sim_link_set_caps(sim_link_ep *ep, const char *name, const cnet_link_caps *caps)
+{
+    if (!ep) {
+        return;
+    }
+    ep->ops = s_sim_link_ops;
+    if (name) {
+        ep->ops.name = name;
+    }
+    if (caps) {
+        ep->ops.caps = *caps;
+    }
+    ep->has_custom_ops = true;
 }
 
 void sim_link_set_chunk_size(sim_link_pair *pair, size_t chunk_sz)
@@ -218,7 +261,8 @@ cnet_status sim_link_register(sim_link_ep *ep, cnet_ctx *ctx, const cnet_host *h
         return CNET_E_INVAL;
     }
     ep->host = host;
-    return host->link_register(ctx, &s_sim_link_ops, ep, &ep->link);
+    const cnet_link_ops *ops = ep->has_custom_ops ? &ep->ops : &s_sim_link_ops;
+    return host->link_register(ctx, ops, ep, &ep->link);
 }
 
 size_t sim_link_pump(sim_link_pair *pair)

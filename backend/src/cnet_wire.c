@@ -68,7 +68,7 @@ cnet_status cnet_wire_enc_hello(cbor_w *w, const cnet_msg_hello *m, bool is_repl
         cbor_w_uint(w, 10u);
         cbor_w_bool(w, m->cache_hit);
         cbor_w_uint(w, 11u);
-        cbor_w_uint(w, m->sid);
+        cbor_w_uint(w, m->path_sid);
     }
     return finish_w(w);
 }
@@ -185,7 +185,7 @@ cnet_status cnet_wire_dec_hello(cbor_r *r, cnet_msg_hello *m, bool is_reply)
                 if (!cbor_r_uint(r, &v) || v == 0u || v > 65535u) {
                     return CNET_E_PROTO;
                 }
-                m->sid = (uint16_t)v;
+                m->path_sid = (uint16_t)v;
             }
             break;
         default:
@@ -647,7 +647,7 @@ cnet_status cnet_wire_dec_call(cbor_r *r, cnet_msg_call *m)
         return CNET_E_PROTO;
     }
     uint64_t call_id = 0u, aid = 0u, inst = 0u, op_id = 0u, op_timeout = 0u;
-    if (!cbor_r_uint(r, &call_id) || call_id > 0xFFFFFFFFull ||
+    if (!cbor_r_uint(r, &call_id) || call_id == 0u || call_id > 0xFFFFFFFFull ||
         !cbor_r_uint(r, &aid) || aid > 0xFFFFu ||
         !cbor_r_uint(r, &inst) || inst > 0xFFFFu ||
         !cbor_r_uint(r, &op_id) || op_id > 0xFFu) {
@@ -704,7 +704,7 @@ cnet_status cnet_wire_dec_reply(cbor_r *r, cnet_msg_reply *m)
     }
     uint64_t call_id = 0u;
     int64_t st = 0;
-    if (!cbor_r_uint(r, &call_id) || call_id > 0xFFFFFFFFull ||
+    if (!cbor_r_uint(r, &call_id) || call_id == 0u || call_id > 0xFFFFFFFFull ||
         !cbor_r_int(r, &st) || st < INT32_MIN || st > INT32_MAX) {
         return CNET_E_PROTO;
     }
@@ -767,6 +767,212 @@ cnet_status cnet_wire_dec_event(cbor_r *r, cnet_msg_event *m)
 }
 
 /* ---- small messages ---- */
+
+cnet_status cnet_wire_enc_path_bind_prefix(cbor_w *w, const cnet_msg_path_bind *m)
+{
+    if (!w || !m) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 7u);
+    cbor_w_bstr(w, m->node_id_i, CNET_NODE_ID_LEN);
+    cbor_w_bstr(w, m->node_id_r, CNET_NODE_ID_LEN);
+    cbor_w_uint(w, m->epoch);
+    cbor_w_uint(w, m->bind_seq);
+    cbor_w_bstr(w, m->nonce_i, CNET_NONCE_LEN);
+    cbor_w_uint(w, m->max_frame);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_enc_path_bind_mac(cbor_w *w, const uint8_t mac[CNET_MAC_LEN])
+{
+    if (!w || !mac) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_bstr(w, mac, CNET_MAC_LEN);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_path_bind(cbor_r *r, cnet_msg_path_bind *m)
+{
+    if (!r || !m) {
+        return CNET_E_INVAL;
+    }
+    memset(m, 0, sizeof(*m));
+    const uint8_t *start = r->p;
+    size_t n = 0u;
+    uint64_t epoch = 0u, bind_seq = 0u, max_frame = 0u;
+    if (!cbor_r_array(r, &n) || n != 7u ||
+        !read_fixed_bstr(r, m->node_id_i, CNET_NODE_ID_LEN) ||
+        !read_fixed_bstr(r, m->node_id_r, CNET_NODE_ID_LEN) ||
+        !cbor_r_uint(r, &epoch) || epoch > 0xFFFFFFFFull ||
+        !cbor_r_uint(r, &bind_seq) || bind_seq == 0u || bind_seq > 0xFFFFFFFFull ||
+        !read_fixed_bstr(r, m->nonce_i, CNET_NONCE_LEN) ||
+        !cbor_r_uint(r, &max_frame) || max_frame < 128u || max_frame > 65535u) {
+        return CNET_E_PROTO;
+    }
+    m->prefix_len = (size_t)(r->p - start);
+    if (!read_fixed_bstr(r, m->mac, CNET_MAC_LEN) || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    m->epoch = (uint32_t)epoch;
+    m->bind_seq = (uint32_t)bind_seq;
+    m->max_frame = (uint16_t)max_frame;
+    return CNET_OK;
+}
+
+cnet_status cnet_wire_enc_path_bind_ok_prefix(cbor_w *w, const cnet_msg_path_bind_ok *m)
+{
+    if (!w || !m) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 6u);
+    cbor_w_uint(w, m->path_sid);
+    cbor_w_bstr(w, m->nonce_r, CNET_NONCE_LEN);
+    cbor_w_uint(w, m->max_frame);
+    cbor_w_int(w, m->status);
+    cbor_w_uint(w, m->hold_gen);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_path_bind_ok(cbor_r *r, cnet_msg_path_bind_ok *m)
+{
+    if (!r || !m) {
+        return CNET_E_INVAL;
+    }
+    memset(m, 0, sizeof(*m));
+    const uint8_t *start = r->p;
+    size_t n = 0u;
+    uint64_t sid = 0u, max_frame = 0u, hold_gen = 0u;
+    int64_t st = 0;
+    if (!cbor_r_array(r, &n) || n != 6u ||
+        !cbor_r_uint(r, &sid) || sid == 0u || sid > 65535u ||
+        !read_fixed_bstr(r, m->nonce_r, CNET_NONCE_LEN) ||
+        !cbor_r_uint(r, &max_frame) || max_frame < 128u || max_frame > 65535u ||
+        !cbor_r_int(r, &st) || st < INT32_MIN || st > INT32_MAX ||
+        !cbor_r_uint(r, &hold_gen) || hold_gen > 0xFFFFFFFFull) {
+        return CNET_E_PROTO;
+    }
+    m->prefix_len = (size_t)(r->p - start);
+    if (!read_fixed_bstr(r, m->mac, CNET_MAC_LEN) || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    m->path_sid = (uint16_t)sid;
+    m->max_frame = (uint16_t)max_frame;
+    m->status = (cnet_status)st;
+    m->hold_gen = (uint32_t)hold_gen;
+    return CNET_OK;
+}
+
+cnet_status cnet_wire_enc_path_ctrl(cbor_w *w, const cnet_msg_path_ctrl *m)
+{
+    if (!w || !m) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 2u);
+    cbor_w_uint(w, m->ctrl_seq);
+    cbor_w_uint(w, m->active_sid);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_path_ctrl(cbor_r *r, cnet_msg_path_ctrl *m)
+{
+    if (!r || !m) {
+        return CNET_E_INVAL;
+    }
+    size_t n = 0u;
+    uint64_t seq = 0u, sid = 0u;
+    if (!cbor_r_array(r, &n) || n != 2u ||
+        !cbor_r_uint(r, &seq) || seq > 0xFFFFFFFFull ||
+        !cbor_r_uint(r, &sid) || sid > 65535u || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    m->ctrl_seq = (uint32_t)seq;
+    m->active_sid = (uint16_t)sid;
+    return CNET_OK;
+}
+
+cnet_status cnet_wire_enc_path_ctrl_ack(cbor_w *w, const cnet_msg_path_ctrl_ack *m)
+{
+    if (!w || !m) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 2u);
+    cbor_w_uint(w, m->ctrl_seq);
+    cbor_w_int(w, m->status);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_path_ctrl_ack(cbor_r *r, cnet_msg_path_ctrl_ack *m)
+{
+    if (!r || !m) {
+        return CNET_E_INVAL;
+    }
+    size_t n = 0u;
+    uint64_t seq = 0u;
+    int64_t st = 0;
+    if (!cbor_r_array(r, &n) || n != 2u ||
+        !cbor_r_uint(r, &seq) || seq > 0xFFFFFFFFull ||
+        !cbor_r_int(r, &st) || st < INT32_MIN || st > INT32_MAX || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    m->ctrl_seq = (uint32_t)seq;
+    m->status = (cnet_status)st;
+    return CNET_OK;
+}
+
+cnet_status cnet_wire_enc_ping(cbor_w *w, const cnet_msg_ping *m)
+{
+    if (!w || !m) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 3u);
+    cbor_w_uint(w, m->token);
+    cbor_w_uint(w, m->rx_high_seq);
+    cbor_w_uint(w, m->hold_gen);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_ping(cbor_r *r, cnet_msg_ping *m)
+{
+    if (!r || !m) {
+        return CNET_E_INVAL;
+    }
+    size_t n = 0u;
+    uint64_t tok = 0u, rx = 0u, hgen = 0u;
+    if (!cbor_r_array(r, &n) || n != 3u ||
+        !cbor_r_uint(r, &tok) || tok > 0xFFFFFFFFull ||
+        !cbor_r_uint(r, &rx) || rx > 0xFFFFFFFFull ||
+        !cbor_r_uint(r, &hgen) || hgen > 0xFFFFFFFFull || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    m->token = (uint32_t)tok;
+    m->rx_high_seq = (uint32_t)rx;
+    m->hold_gen = (uint32_t)hgen;
+    return CNET_OK;
+}
+
+cnet_status cnet_wire_enc_who(cbor_w *w, const uint8_t node_id[CNET_NODE_ID_LEN])
+{
+    if (!w || !node_id) {
+        return CNET_E_INVAL;
+    }
+    cbor_w_array(w, 1u);
+    cbor_w_bstr(w, node_id, CNET_NODE_ID_LEN);
+    return finish_w(w);
+}
+
+cnet_status cnet_wire_dec_who(cbor_r *r, uint8_t node_id[CNET_NODE_ID_LEN])
+{
+    if (!r || !node_id) {
+        return CNET_E_INVAL;
+    }
+    size_t n = 0u;
+    if (!cbor_r_array(r, &n) || n != 1u ||
+        !read_fixed_bstr(r, node_id, CNET_NODE_ID_LEN) || !cbor_r_at_end(r)) {
+        return CNET_E_PROTO;
+    }
+    return CNET_OK;
+}
 
 cnet_status cnet_wire_enc_u32(cbor_w *w, uint32_t v)
 {

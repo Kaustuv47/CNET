@@ -107,6 +107,7 @@ static cnet_status link_spy_connect(cnet_link *l, void *u, const cnet_addr *p)
     (void)p;
     return CNET_OK;
 }
+static size_t link_spy_writable(void *c) { (void)c; return CNET_MAX_FRAME; }
 static cnet_status link_spy_send(void *c, const uint8_t *d, size_t n)
 {
     (void)c;
@@ -117,7 +118,9 @@ static cnet_status link_spy_send(void *c, const uint8_t *d, size_t n)
 static void link_spy_disc(void *c) { (void)c; }
 
 static const cnet_link_ops s_link_spy_ops = {
-    sizeof(cnet_link_ops), "spy", link_spy_open, NULL, link_spy_connect, link_spy_send, link_spy_disc, NULL
+    sizeof(cnet_link_ops), "spy",
+    {.base_pref = 200u, .flags = CNET_LINKF_RELIABLE_ORDERED, .probe_ms = 500u, .dead_ms = 1500u, .setup_ms = 3000u},
+    link_spy_open, NULL, link_spy_connect, link_spy_writable, link_spy_send, link_spy_disc, NULL
 };
 
 static cnet_status spy_link_init(cnet_ctx *ctx, const cnet_host *h, void **st)
@@ -190,7 +193,7 @@ static void test_queue_full_and_pool_accounting(void)
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
 
     size_t avail_before = cnet_pool_available();
-    cnet_link dummy_link = {&core, &s_link_spy_ops, NULL, 0, true};
+    cnet_link dummy_link = {&core, &s_link_spy_ops, NULL, 0, 0, true};
     int dummy_conn = 1;
     uint8_t byte = 0xAA;
 
@@ -226,7 +229,9 @@ static cnet_status bk_connect(cnet_link *l, void *u, const cnet_addr *p)
     return CNET_E_BUSY;
 }
 static const cnet_link_ops s_bk_ops = {
-    sizeof(cnet_link_ops), "bk", bk_open, NULL, bk_connect, link_spy_send, link_spy_disc, NULL
+    sizeof(cnet_link_ops), "bk",
+    {.base_pref = 200u, .flags = CNET_LINKF_RELIABLE_ORDERED, .probe_ms = 500u, .dead_ms = 1500u, .setup_ms = 3000u},
+    bk_open, NULL, bk_connect, link_spy_writable, link_spy_send, link_spy_disc, NULL
 };
 static cnet_status bk_init(cnet_ctx *ctx, const cnet_host *h, void **st)
 {
@@ -277,13 +282,13 @@ static void test_known_backoff_and_tiebreak(void)
     }
 
     TEST_ASSERT_TRUE(s_connect_count >= 7);
-    /* Connect attempts at: ~50ms (first tick), +1000, +2000, +4000, +8000, +16000, +30000 */
-    TEST_ASSERT_UINT32_WITHIN(50u, 1000u, s_connect_times[1] - s_connect_times[0]);
-    TEST_ASSERT_UINT32_WITHIN(50u, 2000u, s_connect_times[2] - s_connect_times[1]);
-    TEST_ASSERT_UINT32_WITHIN(50u, 4000u, s_connect_times[3] - s_connect_times[2]);
-    TEST_ASSERT_UINT32_WITHIN(50u, 8000u, s_connect_times[4] - s_connect_times[3]);
-    TEST_ASSERT_UINT32_WITHIN(50u, 16000u, s_connect_times[5] - s_connect_times[4]);
-    TEST_ASSERT_UINT32_WITHIN(50u, 30000u, s_connect_times[6] - s_connect_times[5]);
+    /* v5 disconnected backoff (no ACTIVE): 250ms, 500ms, 1000ms, 1000ms... +/- 25% jitter (+50ms tick) */
+    TEST_ASSERT_UINT32_WITHIN(150u, 250u, s_connect_times[1] - s_connect_times[0]);
+    TEST_ASSERT_UINT32_WITHIN(200u, 500u, s_connect_times[2] - s_connect_times[1]);
+    TEST_ASSERT_UINT32_WITHIN(320u, 1000u, s_connect_times[3] - s_connect_times[2]);
+    TEST_ASSERT_UINT32_WITHIN(320u, 1000u, s_connect_times[4] - s_connect_times[3]);
+    TEST_ASSERT_UINT32_WITHIN(320u, 1000u, s_connect_times[5] - s_connect_times[4]);
+    TEST_ASSERT_UINT32_WITHIN(320u, 1000u, s_connect_times[6] - s_connect_times[5]);
 
     cnet_core_deinit(&core);
 }

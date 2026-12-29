@@ -9,12 +9,19 @@
 #include "cnet_status.h"
 
 typedef enum {
-    CNET_T_HELLO     = 0x01, CNET_T_HELLO_R   = 0x02, CNET_T_AUTH   = 0x03, CNET_T_AUTH_OK = 0x04,
-    CNET_T_OFFER     = 0x05, CNET_T_OFFER_ACK = 0x06, CNET_T_READY  = 0x07, CNET_T_UPDATE  = 0x08,
-    CNET_T_CALL      = 0x10, CNET_T_REPLY     = 0x11, CNET_T_EVENT  = 0x12, CNET_T_CANCEL  = 0x13,
-    CNET_T_PING      = 0x20, CNET_T_PONG      = 0x21,
-    CNET_T_CLOSE     = 0x30,
-    CNET_T_ERROR     = 0x7F
+    CNET_T_HELLO            = 0x01, CNET_T_HELLO_R          = 0x02,
+    CNET_T_AUTH             = 0x03, CNET_T_AUTH_OK          = 0x04,
+    CNET_T_OFFER            = 0x05, CNET_T_OFFER_ACK        = 0x06,
+    CNET_T_READY            = 0x07, CNET_T_UPDATE           = 0x08,
+    CNET_T_PATH_BIND        = 0x09, CNET_T_PATH_BIND_OK     = 0x0A,
+    CNET_T_PATH_CTRL        = 0x0B, CNET_T_PATH_CTRL_ACK    = 0x0C,
+    CNET_T_PATH_BIND_REJECT = 0x0D, CNET_T_CALL_ACK         = 0x0E,
+    CNET_T_CALL             = 0x10, CNET_T_REPLY            = 0x11,
+    CNET_T_EVENT            = 0x12, CNET_T_CANCEL           = 0x13,
+    CNET_T_PING             = 0x20, CNET_T_PONG             = 0x21,
+    CNET_T_WHO              = 0x22, CNET_T_HERE             = 0x23,
+    CNET_T_CLOSE            = 0x30,
+    CNET_T_ERROR            = 0x7F
 } cnet_ftype;
 
 #define CNET_FLAG_ENC       0x01u   /* payload encrypted; 16-byte tag follows the payload */
@@ -34,7 +41,7 @@ typedef struct cnet_hdr {
     uint8_t  type;    /* cnet_ftype */
     uint8_t  flags;
     uint8_t  qos;
-    uint16_t sid;     /* session id; 0 during HELLO / HELLO_R */
+    uint16_t path_sid; /* per-path session id; 0 during HELLO / HELLO_R / PATH_BIND */
     uint16_t seq;     /* low 16 bits of the per-direction frame counter */
     uint16_t len;     /* payload length, excluding the tag */
 } cnet_hdr;

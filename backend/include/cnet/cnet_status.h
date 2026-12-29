@@ -18,8 +18,13 @@ enum {
     CNET_E_VERSION     = -7,   /* no compatible version */
     CNET_E_GONE        = -8,   /* ability removed (plugin unloaded) */
     CNET_E_AUTH        = -9,   /* authentication failed */
-    CNET_E_IO          = -10,  /* plugin or hardware failure */
-    CNET_E_UNSUPPORTED = -11,
+    CNET_E_IO            = -10,  /* plugin or hardware failure */
+    CNET_E_UNSUPPORTED   = -11,
+    CNET_E_INDETERMINATE = -12,  /* mutating call may have run; outcome unknown */
+    CNET_E_SUPERSEDED    = -13,  /* not run; newer mutating command ran on same (aid, inst) */
+    CNET_E_TOO_BIG       = -14,  /* frame exceeds active path's max_frame */
+    CNET_E_DUP_ID        = -15,  /* duplicate/cloned node_id detected */
+    CNET_E_CANCELLED     = -16,  /* cancelled before execution; definitely not run */
     /* internal only (mapped to CNET_E_IO if they must go on the wire; PROTO may go in ERROR) */
     CNET_E_NOMEM       = -20,
     CNET_E_PROTO       = -21,  /* malformed frame or protocol violation */
@@ -33,7 +38,7 @@ const char *cnet_status_str(cnet_status s);
 
 static inline cnet_status cnet_status_to_wire(cnet_status s)
 {
-    return (s >= CNET_E_UNSUPPORTED && s <= CNET_OK) ? s : CNET_E_IO;
+    return (s >= CNET_E_CANCELLED && s <= CNET_OK) ? s : CNET_E_IO;
 }
 
 #endif /* CNET_STATUS_H */

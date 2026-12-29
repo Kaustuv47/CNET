@@ -24,7 +24,7 @@ static void test_transcript_payloads_reencode(void)
     cnet_msg_hello hi;
     cbor_r_init(&r, p, plen);
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_hello(&r, &hi, false));
-    TEST_ASSERT_EQUAL_UINT8(4, hi.proto_ver);
+    TEST_ASSERT_EQUAL_UINT8(5, hi.proto_ver);
     TEST_ASSERT_EQUAL_STRING("mac-dev", hi.name);
     TEST_ASSERT_EQUAL_UINT8(CNET_PROFILE_ID_FULL, hi.profile);
     TEST_ASSERT_EQUAL_UINT16(16384, hi.max_frame);
@@ -48,7 +48,7 @@ static void test_transcript_payloads_reencode(void)
     TEST_ASSERT_EQUAL_UINT8(CNET_PROFILE_ID_LITE, hr.profile);
     TEST_ASSERT_EQUAL_UINT16(512, hr.max_frame);
     TEST_ASSERT_FALSE(hr.cache_hit);
-    TEST_ASSERT_EQUAL_UINT16(3, hr.sid);
+    TEST_ASSERT_EQUAL_UINT16(3, hr.path_sid);
 
     cbor_w_init(&w, reenc, sizeof(reenc));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_hello(&w, &hr, true));
@@ -148,12 +148,14 @@ static void test_call_reply_event_ping_vectors(void)
 
     /* ping_payload */
     TEST_ASSERT_TRUE(golden_get("ping_payload", vec, sizeof(vec), &len));
-    uint32_t tok = 0;
+    cnet_msg_ping mp;
     cbor_r_init(&r, vec, len);
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_u32(&r, &tok));
-    TEST_ASSERT_EQUAL_UINT32(1, tok);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_dec_ping(&r, &mp));
+    TEST_ASSERT_EQUAL_UINT32(1, mp.token);
+    TEST_ASSERT_EQUAL_UINT32(0, mp.rx_high_seq);
+    TEST_ASSERT_EQUAL_UINT32(0, mp.hold_gen);
     cbor_w_init(&w, reenc, sizeof(reenc));
-    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_u32(&w, tok));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_wire_enc_ping(&w, &mp));
     TEST_ASSERT_EQUAL_size_t(len, cbor_w_len(&w));
     TEST_ASSERT_EQUAL_UINT8_ARRAY(vec, reenc, len);
 

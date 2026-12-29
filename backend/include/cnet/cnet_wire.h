@@ -24,7 +24,7 @@ typedef struct cnet_msg_hello {
     uint8_t  auth_modes;                        /* key 8: bitmap */
     uint8_t  nonce[CNET_NONCE_LEN];             /* key 9 (bstr 16) */
     bool     cache_hit;                         /* key 10, HELLO_R only */
-    uint16_t sid;                               /* key 11, HELLO_R only: session id chosen by the responder (1..65535) */
+    uint16_t path_sid;                          /* key 11, HELLO_R only: per-path id (1..65535) */
 } cnet_msg_hello;
 cnet_status cnet_wire_enc_hello(cbor_w *w, const cnet_msg_hello *m, bool is_reply);
 cnet_status cnet_wire_dec_hello(cbor_r *r, cnet_msg_hello *m, bool is_reply);
@@ -102,10 +102,61 @@ typedef struct cnet_msg_event {
 cnet_status cnet_wire_enc_event(cbor_w *w, const cnet_msg_event *m);
 cnet_status cnet_wire_dec_event(cbor_r *r, cnet_msg_event *m);
 
-/* ---- small messages: CANCEL array[call_id]; PING/PONG array[token]; CLOSE array[reason]; ERROR array[code, text] ---- */
-cnet_status cnet_wire_enc_u32(cbor_w *w, uint32_t v);                 /* CANCEL, PING, PONG */
+/* ---- small messages: CANCEL/CALL_ACK array[u32]; PING/PONG array[token, rx_high_seq, hold_gen];
+ *      WHO/HERE array[node_id(8B)]; PATH_BIND/OK; PATH_CTRL/ACK; PATH_BIND_REJECT; CLOSE; ERROR ---- */
+typedef struct cnet_msg_ping {
+    uint32_t token;
+    uint32_t rx_high_seq;
+    uint32_t hold_gen;
+} cnet_msg_ping;
+
+typedef struct cnet_msg_path_bind {
+    uint8_t  node_id_i[CNET_NODE_ID_LEN];
+    uint8_t  node_id_r[CNET_NODE_ID_LEN];
+    uint32_t epoch;
+    uint32_t bind_seq;
+    uint8_t  nonce_i[CNET_NONCE_LEN];
+    uint16_t max_frame;
+    uint8_t  mac[CNET_MAC_LEN];
+    size_t   prefix_len;        /* bytes before mac inside encoded payload */
+} cnet_msg_path_bind;
+
+typedef struct cnet_msg_path_bind_ok {
+    uint16_t    path_sid;
+    uint8_t     nonce_r[CNET_NONCE_LEN];
+    uint16_t    max_frame;
+    cnet_status status;
+    uint32_t    hold_gen;
+    uint8_t     mac[CNET_MAC_LEN];
+    size_t      prefix_len;     /* bytes before mac inside encoded payload */
+} cnet_msg_path_bind_ok;
+
+typedef struct cnet_msg_path_ctrl {
+    uint32_t ctrl_seq;
+    uint16_t active_sid;
+} cnet_msg_path_ctrl;
+
+typedef struct cnet_msg_path_ctrl_ack {
+    uint32_t    ctrl_seq;
+    cnet_status status;
+} cnet_msg_path_ctrl_ack;
+
+cnet_status cnet_wire_enc_path_bind_prefix(cbor_w *w, const cnet_msg_path_bind *m);
+cnet_status cnet_wire_enc_path_bind_mac(cbor_w *w, const uint8_t mac[CNET_MAC_LEN]);
+cnet_status cnet_wire_dec_path_bind(cbor_r *r, cnet_msg_path_bind *m);
+cnet_status cnet_wire_enc_path_bind_ok_prefix(cbor_w *w, const cnet_msg_path_bind_ok *m);
+cnet_status cnet_wire_dec_path_bind_ok(cbor_r *r, cnet_msg_path_bind_ok *m);
+cnet_status cnet_wire_enc_path_ctrl(cbor_w *w, const cnet_msg_path_ctrl *m);
+cnet_status cnet_wire_dec_path_ctrl(cbor_r *r, cnet_msg_path_ctrl *m);
+cnet_status cnet_wire_enc_path_ctrl_ack(cbor_w *w, const cnet_msg_path_ctrl_ack *m);
+cnet_status cnet_wire_dec_path_ctrl_ack(cbor_r *r, cnet_msg_path_ctrl_ack *m);
+cnet_status cnet_wire_enc_ping(cbor_w *w, const cnet_msg_ping *m);
+cnet_status cnet_wire_dec_ping(cbor_r *r, cnet_msg_ping *m);
+cnet_status cnet_wire_enc_who(cbor_w *w, const uint8_t node_id[CNET_NODE_ID_LEN]);
+cnet_status cnet_wire_dec_who(cbor_r *r, uint8_t node_id[CNET_NODE_ID_LEN]);
+cnet_status cnet_wire_enc_u32(cbor_w *w, uint32_t v);                 /* CANCEL, CALL_ACK */
 cnet_status cnet_wire_dec_u32(cbor_r *r, uint32_t *v);
-cnet_status cnet_wire_enc_close(cbor_w *w, cnet_status reason);
+cnet_status cnet_wire_enc_close(cbor_w *w, cnet_status reason);       /* CLOSE, PATH_BIND_REJECT */
 cnet_status cnet_wire_dec_close(cbor_r *r, cnet_status *reason);
 cnet_status cnet_wire_enc_error(cbor_w *w, cnet_status code, const char *text);   /* text truncated to 32 bytes */
 cnet_status cnet_wire_dec_error(cbor_r *r, cnet_status *code, char text[33]);

@@ -98,6 +98,11 @@ static cnet_status ble_link_connect(cnet_link *l, void *user, const cnet_addr *p
     return ble_macos_connect(st->ble, peer);
 }
 
+static size_t ble_link_writable(void *conn)
+{
+    return ble_macos_writable(conn);
+}
+
 static cnet_status ble_link_send(void *conn, const uint8_t *data, size_t n)
 {
     return ble_macos_send(conn, data, n);
@@ -117,9 +122,26 @@ static uint16_t ble_link_max_chunk(void *conn)
 static const cnet_link_ops s_ble_link_ops = {
     sizeof(cnet_link_ops),
     "ble",
+    {
+        .base_pref = 140u,
+        .standby_mode = CNET_STBY_COLD,
+        .cost_tier = 1u,
+        .flags = CNET_LINKF_INITIATOR_ONLY | CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 2u,
+        .power_units = 1u,
+        .dial_delay_ms = 500u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = CNET_RES_RF_2G4,
+        .bw_kbps = 100u,
+        .probe_ms = 1000u,
+        .dead_ms = 3000u,
+        .setup_ms = 4000u,
+    },
     ble_link_open,
     ble_link_close,
     ble_link_connect,
+    ble_link_writable,
     ble_link_send,
     ble_link_disconnect,
     ble_link_max_chunk

@@ -88,6 +88,7 @@ set(CNET_CORE_COMMON_SOURCES
     backend/src/cnet_plugin_host.c
     backend/src/cnet_host_impl.c
     backend/src/cnet_core_ability.c
+    backend/src/cnet_path_sel.c
     backend/src/cnet_core.c
     backend/src/cnet_session.c
     backend/src/cnet_hs.c
@@ -417,6 +418,8 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     cnet_add_unit_test(host_threads test/unit/test_host_threads.c)
     cnet_add_sim_test(hs test/unit/test_hs.c)
     target_link_libraries(cnet_test_hs PRIVATE cnet_plugin_testfix_static)
+    cnet_add_sim_test(multipath test/unit/test_multipath.c)
+    target_link_libraries(cnet_test_multipath PRIVATE cnet_plugin_testfix_static)
     cnet_add_sim_test(dispatch test/unit/test_dispatch.c)
     target_link_libraries(cnet_test_dispatch PRIVATE cnet_plugin_testfix_static)
     if(CNET_PROFILE STREQUAL "FULL")

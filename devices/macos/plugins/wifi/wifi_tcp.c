@@ -791,6 +791,30 @@ static void tcp_op_disconnect(void *conn)
     }
 }
 
+static size_t tcp_op_writable(void *conn)
+{
+    wifi_conn *c = (wifi_conn *)conn;
+    if (!c || !c->owner) {
+        return 0u;
+    }
+    wifi_tcp_state *st = c->owner;
+    size_t avail = 0u;
+    pthread_mutex_lock(&st->mtx);
+    if (c->state == CONN_OPEN && !c->want_close && c->fd >= 0) {
+        size_t cap = CNET_WIFI_TX_CAP;
+#ifdef CNET_PROFILE_FULL
+        if (cap > (size_t)CNET_MAX_FRAME * 2u) {
+            cap = (size_t)CNET_MAX_FRAME * 2u;
+        }
+#endif
+        if (c->tx_len < cap) {
+            avail = cap - c->tx_len;
+        }
+    }
+    pthread_mutex_unlock(&st->mtx);
+    return avail;
+}
+
 static uint16_t tcp_op_max_chunk(void *conn)
 {
     (void)conn;
@@ -800,9 +824,26 @@ static uint16_t tcp_op_max_chunk(void *conn)
 static const cnet_link_ops s_wifi_tcp_ops = {
     sizeof(cnet_link_ops),
     "wifi-tcp",
+    {
+        .base_pref = 220u,
+        .standby_mode = CNET_STBY_HOT,
+        .cost_tier = 0u,
+        .flags = CNET_LINKF_RELIABLE_ORDERED,
+        .fault_domain = 1u,
+        .power_units = 3u,
+        .dial_delay_ms = 0u,
+        .max_frame_hint = 0u,
+        .reserved = 0u,
+        .resource_mask = CNET_RES_RF_2G4,
+        .bw_kbps = 10000u,
+        .probe_ms = 500u,
+        .dead_ms = 1500u,
+        .setup_ms = 3000u,
+    },
     tcp_op_open,
     tcp_op_close,
     tcp_op_connect,
+    tcp_op_writable,
     tcp_op_send,
     tcp_op_disconnect,
     tcp_op_max_chunk

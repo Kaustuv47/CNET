@@ -155,13 +155,14 @@ static void test_psk_transcript_byte_exact(void)
     TEST_ASSERT_NOT_NULL(cnet_core_find_session(&a, "esp32-a1b2"));
     TEST_ASSERT_NOT_NULL(cnet_core_find_session(&b, "mac-dev"));
     TEST_ASSERT_EQUAL_size_t(5u, tap.n_a);
-    TEST_ASSERT_EQUAL_size_t(5u, tap.n_b);
+    TEST_ASSERT_EQUAL_size_t(6u, tap.n_b);
 
     const char *i_names[5] = {
         "frame_I_0_HELLO", "frame_I_1_AUTH", "frame_I_2_OFFER", "frame_I_3_OFFER_ACK", "frame_I_4_READY"
     };
-    const char *r_names[5] = {
-        "frame_R_0_HELLO_R", "frame_R_1_AUTH_OK", "frame_R_2_OFFER", "frame_R_3_OFFER_ACK", "frame_R_4_READY"
+    const char *r_names[6] = {
+        "frame_R_0_HELLO_R", "frame_R_1_AUTH_OK", "frame_R_2_OFFER", "frame_R_3_OFFER",
+        "frame_R_4_OFFER_ACK", "frame_R_5_READY"
     };
     for (size_t k = 0; k < 5; k++) {
         uint8_t exp[1024];
@@ -169,7 +170,10 @@ static void test_psk_transcript_byte_exact(void)
         TEST_ASSERT_TRUE(golden_get(i_names[k], exp, sizeof(exp), &elen));
         TEST_ASSERT_EQUAL_size_t(elen, tap.a_lens[k]);
         TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.a_frames[k], elen);
-
+    }
+    for (size_t k = 0; k < 6; k++) {
+        uint8_t exp[1024];
+        size_t elen = 0;
         TEST_ASSERT_TRUE(golden_get(r_names[k], exp, sizeof(exp), &elen));
         TEST_ASSERT_EQUAL_size_t(elen, tap.b_lens[k]);
         TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.b_frames[k], elen);
@@ -255,7 +259,8 @@ static void test_none_mode_and_one_byte_delivery(void)
     cnet_session *sa = cnet_core_find_session(&a, "node-b");
     TEST_ASSERT_NOT_NULL(sa);
     TEST_ASSERT_EQUAL_UINT8(0u, sa->trust);
-    TEST_ASSERT_FALSE(sa->enc);
+    TEST_ASSERT_NOT_NULL(cnet_sess_active_path(&a, sa));
+    TEST_ASSERT_FALSE(cnet_sess_active_path(&a, sa)->enc);
     TEST_ASSERT_EQUAL_UINT8(3u, sa->n_peer_abil);
 
     cnet_core_deinit(&a);
@@ -313,45 +318,56 @@ static void test_security_tamper_replay_plain_after_keys(void)
     TEST_ASSERT_NOT_NULL(sa);
     TEST_ASSERT_NOT_NULL(sb);
 
-    /* Replay last encrypted frame from A to B -> bad seq -> B closes */
+    /* Replay last encrypted frame from A to B -> bad seq -> B closes path (session enters GRACE) */
     const uint8_t *last_a = tap.a_frames[tap.n_a - 1u];
     size_t last_len = tap.a_lens[tap.n_a - 1u];
-    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, sb->conn, last_a, last_len));
+    cnet_path *pb = cnet_sess_active_path(&b, sb);
+    TEST_ASSERT_NOT_NULL(pb);
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, pb->conn, last_a, last_len));
     (void)cnet_core_step(&b, 0u);
-    TEST_ASSERT_EQUAL_INT(CNET_SS_FREE, b.sessions[0].state);
+    TEST_ASSERT_NULL(cnet_core_find_session(&b, "node-a"));
+    TEST_ASSERT_EQUAL_INT(CNET_SS_GRACE, b.sessions[0].state);
     cnet_core_deinit(&a);
     cnet_core_deinit(&b);
 
-    /* Corrupted tag mid-session -> close */
+    /* Corrupted tag mid-session -> close path (session enters GRACE) */
     setup_pair(&a, &b, &pair, CNET_AUTH_PSK, CNET_AUTH_PSK, psk, psk, 16384, 512);
     TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
     pump_both(&a, &b, &pair);
     sb = cnet_core_find_session(&b, "node-a");
     TEST_ASSERT_NOT_NULL(sb);
+    pb = cnet_sess_active_path(&b, sb);
+    TEST_ASSERT_NOT_NULL(pb);
     uint8_t bad_frame[CNET_HDR_SIZE + CNET_TAG_SIZE];
-    cnet_hdr h = {1, CNET_T_PING, CNET_FLAG_ENC, 0x40, sb->sid, (uint16_t)sb->ctr_rx, 0};
+    cnet_hdr h = {CNET_WIRE_VERSION, CNET_T_PING, CNET_FLAG_ENC, 0x40, pb->path_sid, (uint16_t)pb->ctr_rx, 0};
     cnet_hdr_encode(&h, bad_frame);
     memset(bad_frame + CNET_HDR_SIZE, 0xAA, CNET_TAG_SIZE);
-    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, sb->conn, bad_frame, sizeof(bad_frame)));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, pb->conn, bad_frame, sizeof(bad_frame)));
     (void)cnet_core_step(&b, 0u);
-    TEST_ASSERT_EQUAL_INT(CNET_SS_FREE, b.sessions[0].state);
+    TEST_ASSERT_NULL(cnet_core_find_session(&b, "node-a"));
+    TEST_ASSERT_EQUAL_INT(CNET_SS_GRACE, b.sessions[0].state);
     cnet_core_deinit(&a);
     cnet_core_deinit(&b);
 
-    /* Plain frame after keys -> E_PROTO -> close */
+    /* Plain frame after keys -> E_PROTO -> close path (session enters GRACE) */
     setup_pair(&a, &b, &pair, CNET_AUTH_PSK, CNET_AUTH_PSK, psk, psk, 16384, 512);
     TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
     pump_both(&a, &b, &pair);
     sb = cnet_core_find_session(&b, "node-a");
     TEST_ASSERT_NOT_NULL(sb);
-    uint8_t plain_ping[12];
-    cnet_hdr hp = {1, CNET_T_PING, 0u, 0x40, sb->sid, (uint16_t)sb->ctr_rx, 2};
+    pb = cnet_sess_active_path(&b, sb);
+    TEST_ASSERT_NOT_NULL(pb);
+    uint8_t plain_ping[14];
+    cnet_hdr hp = {CNET_WIRE_VERSION, CNET_T_PING, 0u, 0x40, pb->path_sid, (uint16_t)pb->ctr_rx, 4};
     cnet_hdr_encode(&hp, plain_ping);
-    plain_ping[10] = 0x81;
+    plain_ping[10] = 0x83;
     plain_ping[11] = 0x01;
-    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, sb->conn, plain_ping, sizeof(plain_ping)));
+    plain_ping[12] = 0x00;
+    plain_ping[13] = 0x00;
+    TEST_ASSERT_EQUAL_INT(CNET_OK, pair.b.host->link_rx(pair.b.link, pb->conn, plain_ping, sizeof(plain_ping)));
     (void)cnet_core_step(&b, 0u);
-    TEST_ASSERT_EQUAL_INT(CNET_SS_FREE, b.sessions[0].state);
+    TEST_ASSERT_NULL(cnet_core_find_session(&b, "node-a"));
+    TEST_ASSERT_EQUAL_INT(CNET_SS_GRACE, b.sessions[0].state);
     cnet_core_deinit(&a);
     cnet_core_deinit(&b);
 }
@@ -443,8 +459,15 @@ static void test_timeouts_keepalive_and_tiebreak(void)
     TEST_ASSERT_EQUAL_INT(CNET_OK, pair.a.link->ops->connect(pair.a.link, pair.a.link->user, NULL));
     pump_both(&a, &b, &pair);
     TEST_ASSERT_NOT_NULL(cnet_core_find_session(&a, "node-b"));
-    /* Advance A without pumping B's PONG replies -> 4 * 2000ms = 8000ms */
+    /* Advance A without pumping B's PONG replies -> past hold_ms (5s): GRACE + holds released */
     for (int i = 0; i < 170; i++) {
+        cnet_pal_sim_advance(50u);
+        (void)cnet_core_step(&a, 0u);
+    }
+    TEST_ASSERT_EQUAL_INT(CNET_SS_GRACE, a.sessions[0].state);
+    TEST_ASSERT_TRUE(a.sessions[0].hold_released);
+    /* Advance past session_ms (30s) -> session destroyed */
+    for (int i = 0; i < 460; i++) {
         cnet_pal_sim_advance(50u);
         (void)cnet_core_step(&a, 0u);
     }

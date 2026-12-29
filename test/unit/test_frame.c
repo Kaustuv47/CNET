@@ -16,11 +16,11 @@ static void test_golden_roundtrip(void)
 
     cnet_hdr h;
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hdr_decode(call_vec, &h));
-    TEST_ASSERT_EQUAL_UINT8(1, h.ver);
+    TEST_ASSERT_EQUAL_UINT8(CNET_WIRE_VERSION, h.ver);
     TEST_ASSERT_EQUAL_UINT8(CNET_T_CALL, h.type);
     TEST_ASSERT_EQUAL_UINT8(0, h.flags);
     TEST_ASSERT_EQUAL_UINT8(0x40, h.qos);
-    TEST_ASSERT_EQUAL_UINT16(3, h.sid);
+    TEST_ASSERT_EQUAL_UINT16(3, h.path_sid);
     TEST_ASSERT_EQUAL_UINT16(5, h.seq);
     TEST_ASSERT_EQUAL_UINT16(10, h.len);
     TEST_ASSERT_EQUAL_size_t(20, cnet_frame_wire_len(&h));
@@ -36,7 +36,7 @@ static void test_golden_roundtrip(void)
 
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_hdr_decode(reply_vec, &h));
     TEST_ASSERT_EQUAL_UINT8(CNET_T_REPLY, h.type);
-    TEST_ASSERT_EQUAL_UINT16(3, h.sid);
+    TEST_ASSERT_EQUAL_UINT16(3, h.path_sid);
     TEST_ASSERT_EQUAL_UINT16(5, h.seq);
     TEST_ASSERT_EQUAL_UINT16(4, h.len);
     TEST_ASSERT_TRUE(cnet_hdr_encode(&h, hdr_out));
@@ -70,7 +70,7 @@ static void test_rx_one_byte_and_reuse(void)
 
     /* Zero-length payload frame (unencrypted READY) */
     uint8_t ready_hdr[CNET_HDR_SIZE];
-    cnet_hdr h = {1, CNET_T_READY, 0, 0x40, 3, 4, 0};
+    cnet_hdr h = {CNET_WIRE_VERSION, CNET_T_READY, 0, 0x40, 3, 4, 0};
     TEST_ASSERT_TRUE(cnet_hdr_encode(&h, ready_hdr));
     const uint8_t *p = ready_hdr;
     size_t n = sizeof(ready_hdr);
@@ -119,20 +119,20 @@ static void test_rx_errors(void)
     uint8_t hdr_bytes[CNET_HDR_SIZE];
     cnet_hdr out;
 
-    /* Bad version */
-    memcpy(hdr_bytes, (const uint8_t[]){2, CNET_T_PING, 0, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
+    /* Bad version (v1 rejected by wire v2) */
+    memcpy(hdr_bytes, (const uint8_t[]){1, CNET_T_PING, 0, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
     TEST_ASSERT_EQUAL_INT(CNET_E_PROTO, cnet_hdr_decode(hdr_bytes, &out));
 
     /* Unknown type */
-    memcpy(hdr_bytes, (const uint8_t[]){1, 0x55, 0, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
+    memcpy(hdr_bytes, (const uint8_t[]){CNET_WIRE_VERSION, 0x55, 0, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
     TEST_ASSERT_EQUAL_INT(CNET_E_PROTO, cnet_hdr_decode(hdr_bytes, &out));
 
     /* Reserved upper flag bits */
-    memcpy(hdr_bytes, (const uint8_t[]){1, CNET_T_PING, 0x10, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
+    memcpy(hdr_bytes, (const uint8_t[]){CNET_WIRE_VERSION, CNET_T_PING, 0x10, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
     TEST_ASSERT_EQUAL_INT(CNET_E_PROTO, cnet_hdr_decode(hdr_bytes, &out));
 
     /* FRAG / MORE / ACK_REQ -> E_UNSUPPORTED */
-    memcpy(hdr_bytes, (const uint8_t[]){1, CNET_T_PING, CNET_FLAG_FRAG, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
+    memcpy(hdr_bytes, (const uint8_t[]){CNET_WIRE_VERSION, CNET_T_PING, CNET_FLAG_FRAG, 0x40, 0, 0, 0, 0, 0, 0}, CNET_HDR_SIZE);
     TEST_ASSERT_EQUAL_INT(CNET_E_UNSUPPORTED, cnet_hdr_decode(hdr_bytes, &out));
 
     uint8_t rx_buf[16];
@@ -140,7 +140,7 @@ static void test_rx_errors(void)
     cnet_rx_init(&rx, rx_buf, sizeof(rx_buf));
 
     /* len larger than cap (10 + 7 = 17 > 16) */
-    const uint8_t too_big[CNET_HDR_SIZE] = {1, CNET_T_PING, 0, 0x40, 0, 0, 0, 0, 7, 0};
+    const uint8_t too_big[CNET_HDR_SIZE] = {CNET_WIRE_VERSION, CNET_T_PING, 0, 0x40, 0, 0, 0, 0, 7, 0};
     const uint8_t *p = too_big;
     size_t n = sizeof(too_big);
     TEST_ASSERT_EQUAL_INT(CNET_RX_ERROR, cnet_rx_feed(&rx, &p, &n));

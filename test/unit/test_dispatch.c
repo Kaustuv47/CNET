@@ -473,7 +473,7 @@ static void test_call_reply_golden_transcript_exact(void)
     TEST_ASSERT_EQUAL_UINT8(0x80u, rec.res[0]);
 
     TEST_ASSERT_EQUAL_size_t(6u, tap.n_a);
-    TEST_ASSERT_EQUAL_size_t(6u, tap.n_b);
+    TEST_ASSERT_EQUAL_size_t(7u, tap.n_b);
 
     uint8_t exp[512];
     size_t elen = 0u;
@@ -481,9 +481,9 @@ static void test_call_reply_golden_transcript_exact(void)
     TEST_ASSERT_EQUAL_size_t(elen, tap.a_lens[5]);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.a_frames[5], elen);
 
-    TEST_ASSERT_TRUE(golden_get("frame_R_5_REPLY", exp, sizeof(exp), &elen));
-    TEST_ASSERT_EQUAL_size_t(elen, tap.b_lens[5]);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.b_frames[5], elen);
+    TEST_ASSERT_TRUE(golden_get("frame_R_6_REPLY", exp, sizeof(exp), &elen));
+    TEST_ASSERT_EQUAL_size_t(elen, tap.b_lens[6]);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(exp, tap.b_frames[6], elen);
 
     cnet_core_deinit(&a);
     cnet_core_deinit(&b);
@@ -603,7 +603,7 @@ static void test_dispatch_steps_1_to_10_and_errors(void)
         sb->state = CNET_SS_OFFERING;
         uint8_t empty[1] = {0xA0u};
         cnet_msg_call mc = {900u, disp_aid, 1u, 3u, empty, sizeof(empty), 100u};
-        cnet_dispatch_call(&b, sb, &mc); /* must safely drop */
+        cnet_dispatch_call(&b, sb, cnet_sess_active_path(&b, sb), &mc); /* must safely drop */
         sb->state = saved_state;
     }
 
@@ -852,15 +852,18 @@ static void test_blocking_cancel_timeout_close_and_concurrent(void)
         }
     }
 
-    /* 6) Session closed BEFORE CALL_DONE arrives -> dropped without crash, caller failed with E_PEERLOST */
+    /* 6) Session closed BEFORE CALL_DONE arrives -> dropped without crash; caller enters GRACE then times out */
     memset(&rec, 0, sizeof(rec));
     TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_call(&a, sa, disp_aid, 1u, 5u, (const uint8_t *)"\xA1\x01\x09", 3u, 500u, on_call_res, &rec));
     pump_steps_no_workers(&a, &b, &pair);
     cnet_sess_close(&b, sb, CNET_E_PEERLOST, true);
     cnet_pal_sim_run_workers();
     pump_steps_no_workers(&a, &b, &pair);
+    TEST_ASSERT_EQUAL_INT(CNET_SS_GRACE, sa->state);
+    cnet_pal_sim_advance(550u);
+    pump_steps_no_workers(&a, &b, &pair);
     TEST_ASSERT_TRUE(rec.done);
-    TEST_ASSERT_EQUAL_INT(CNET_E_PEERLOST, rec.st);
+    TEST_ASSERT_EQUAL_INT(CNET_E_TIMEOUT, rec.st);
     TEST_ASSERT_EQUAL_INT(CNET_SS_FREE, b.sessions[0].state);
 
     cnet_core_deinit(&a);
@@ -1033,6 +1036,9 @@ static void test_events_and_sim_scenarios(void)
     TEST_ASSERT_EQUAL_UINT8(1u, view.gpio_levels[2]);
 
     cnet_sess_close(&a, sa, CNET_E_PEERLOST, true);
+    pump_all(&a, &b, &pair);
+    /* v5 split timers: holds release after hold_ms while session stays in GRACE */
+    cnet_pal_sim_advance(CNET_HOLD_MS + 100u);
     pump_all(&a, &b, &pair);
     view = testfix_stats();
     TEST_ASSERT_EQUAL_UINT8(0u, view.gpio_levels[2]);

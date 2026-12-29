@@ -27,6 +27,16 @@ const char *cnet_status_str(cnet_status s)
         return "E_IO";
     case CNET_E_UNSUPPORTED:
         return "E_UNSUPPORTED";
+    case CNET_E_INDETERMINATE:
+        return "E_INDETERMINATE";
+    case CNET_E_SUPERSEDED:
+        return "E_SUPERSEDED";
+    case CNET_E_TOO_BIG:
+        return "E_TOO_BIG";
+    case CNET_E_DUP_ID:
+        return "E_DUP_ID";
+    case CNET_E_CANCELLED:
+        return "E_CANCELLED";
     case CNET_E_NOMEM:
         return "E_NOMEM";
     case CNET_E_PROTO:

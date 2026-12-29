@@ -21,9 +21,9 @@ static bool valid_name_str(const char *s)
         return false;
     }
     for (size_t i = 0u; i < len; i++) {
-        char c = s[i];
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+        char ch = s[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-')) {
             return false;
         }
     }
@@ -48,15 +48,12 @@ static bool addr_equal(const cnet_addr *a, const cnet_addr *b)
     return memcmp(a->bytes, b->bytes, a->len) == 0;
 }
 
-static cnet_session *session_by_conn(cnet_core *c, cnet_link *l, void *conn)
+static uint32_t backoff_jitter_ms(uint32_t base_ms, uint32_t salt)
 {
-    for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
-        cnet_session *s = &c->sessions[i];
-        if (s->state != CNET_SS_FREE && s->link == l && s->conn == conn) {
-            return s;
-        }
-    }
-    return NULL;
+    uint32_t r = (cnet_pal_now_ms() ^ (salt * 2654435761u)) & 0xFFFFu;
+    /* +/- 25% */
+    uint32_t span = base_ms / 2u;
+    return (base_ms - base_ms / 4u) + ((span * r) >> 16u);
 }
 
 static void tick_timer_cb(void *user)
@@ -66,6 +63,22 @@ static void tick_timer_cb(void *user)
     for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
         if (c->sessions[i].state != CNET_SS_FREE) {
             cnet_sess_tick(c, &c->sessions[i], now);
+        }
+    }
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        cnet_path *p = &c->paths[i];
+        if (p->state == CNET_PS_HS || p->state == CNET_PS_WHO_WAIT ||
+            p->state == CNET_PS_BIND_WAIT_OK || p->state == CNET_PS_BIND_PENDING_CONFIRM) {
+            if ((int32_t)(now - p->deadline_ms) >= 0) {
+                cnet_path_close(c, p, CNET_E_TIMEOUT, false);
+            } else if (p->state == CNET_PS_BIND_WAIT_OK && p->session_idx >= 0 &&
+                       (int32_t)(now - p->bind_due_ms) >= 0 &&
+                       p->link && p->link->ops &&
+                       (p->link->ops->caps.flags & CNET_LINKF_RELIABLE_ORDERED) == 0u) {
+                (void)cnet_path_send_raw(c, p, CNET_T_PATH_BIND, CNET_QOS(CNET_QOS_RT, 0u),
+                                         p->bind_req_raw, p->bind_req_len);
+                p->bind_due_ms = now + 500u;
+            }
         }
     }
     cnet_known_tick(c, now);
@@ -141,17 +154,34 @@ static void handle_event(cnet_core *c, const cnet_event *ev)
         (void)cnet_sess_open(c, ev->link, ev->conn, ev->u.up.initiator, &ev->u.up.addr);
         break;
     case CNET_EV_RX: {
-        cnet_session *s = session_by_conn(c, ev->link, ev->conn);
-        if (s && ev->u.rx.blk) {
-            cnet_sess_on_bytes(c, s, ev->u.rx.blk->data, ev->u.rx.blk->len);
+        cnet_path *p = cnet_path_by_conn(c, ev->link, ev->conn);
+        if (p && ev->u.rx.blk) {
+            cnet_path_on_bytes(c, p, ev->u.rx.blk->data, ev->u.rx.blk->len);
         }
         cnet_blk_free(ev->u.rx.blk);
         break;
     }
     case CNET_EV_CONN_DOWN: {
-        cnet_session *s = session_by_conn(c, ev->link, ev->conn);
-        if (s) {
-            cnet_sess_close(c, s, ev->u.down.reason, false);
+        cnet_path *p = cnet_path_by_conn(c, ev->link, ev->conn);
+        if (p) {
+            cnet_path_close(c, p, ev->u.down.reason, false);
+        } else {
+            /* Failed dial before CONN_UP: clear dialing state and apply backoff */
+            uint32_t now = cnet_pal_now_ms();
+            for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+                cnet_route_cand *cd = &c->cands[i];
+                if (cd->used && cd->link == ev->link && cd->dialing) {
+                    cd->dialing = false;
+                    uint32_t base = 2000u << ((cd->backoff_lvl < 4u) ? cd->backoff_lvl : 4u);
+                    if (base > 30000u) {
+                        base = 30000u;
+                    }
+                    if (cd->backoff_lvl < 4u) {
+                        cd->backoff_lvl++;
+                    }
+                    cd->next_try_ms = now + backoff_jitter_ms(base, (uint32_t)i + 1u);
+                }
+            }
         }
         break;
     }
@@ -206,6 +236,13 @@ cnet_status cnet_core_init(cnet_core *c, const cnet_config *cfg)
     }
     c->profile = prof;
 
+    c->hold_ms = cfg->hold_ms ? cfg->hold_ms : CNET_HOLD_MS;
+    c->session_ms = cfg->session_ms ? cfg->session_ms : CNET_SESSION_MS;
+    if (c->session_ms <= c->hold_ms) {
+        c->session_ms = c->hold_ms + 5000u;
+    }
+    c->max_power_units = cfg->max_power_units ? cfg->max_power_units : 255u;
+
     if (cfg->auth_mode == 0u ||
         (cfg->auth_mode & (uint8_t)~(CNET_AUTH_NONE | CNET_AUTH_PSK)) != 0u) {
         return CNET_E_INVAL;
@@ -225,8 +262,19 @@ cnet_status cnet_core_init(cnet_core *c, const cnet_config *cfg)
     cnet_host_fill(c);
     for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
         c->sessions[i].index = (uint16_t)i;
+        c->sessions[i].active_path_idx = -1;
+        cnet_sel_init(&c->sessions[i].sel);
+    }
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        c->paths[i].index = (uint16_t)i;
+        c->paths[i].session_idx = -1;
+        c->paths[i].cand_idx = -1;
+    }
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        c->cands[i].path_idx = -1;
     }
     c->next_sid = 1u;
+    c->next_epoch = 1u;
     c->next_timer_id = 1u;
     return CNET_OK;
 }
@@ -240,6 +288,7 @@ cnet_status cnet_core_start(cnet_core *c)
     if (st != CNET_OK) {
         return st;
     }
+    c->boot_ms = cnet_pal_now_ms();
     unsigned n_workers = (c->profile == CNET_PROFILE_ID_FULL) ? 2u : 1u;
     st = cnet_pal_workers_start(n_workers);
     if (st != CNET_OK) {
@@ -355,6 +404,11 @@ void cnet_core_deinit(cnet_core *c)
             cnet_sess_close(c, &c->sessions[i], CNET_E_PEERLOST, true);
         }
     }
+    for (size_t i = 0u; i < CNET_MAX_PATHS; i++) {
+        if (c->paths[i].state != CNET_PS_IDLE) {
+            cnet_path_close(c, &c->paths[i], CNET_E_PEERLOST, false);
+        }
+    }
     cnet_plugins_stop_all(c);
 
     if (c->started) {
@@ -406,7 +460,85 @@ cnet_session *cnet_core_find_session(cnet_core *c, const char *peer_name)
     return cnet_sess_find_by_name(c, peer_name);
 }
 
-/* ---- known peers ---- */
+/* ---- candidate table & multipath dialing ---- */
+
+cnet_route_cand *cnet_cand_find_for_conn(cnet_core *c, cnet_link *l, const cnet_addr *addr)
+{
+    if (!c || !l || !addr) {
+        return NULL;
+    }
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        cnet_route_cand *cd = &c->cands[i];
+        if (!cd->used || cd->link != l) {
+            continue;
+        }
+        if (addr_equal(&cd->addr, addr)) {
+            return cd;
+        }
+        if (addr->has_node_id && cd->addr.has_node_id &&
+            memcmp(addr->node_id, cd->addr.node_id, CNET_NODE_ID_LEN) == 0) {
+            return cd;
+        }
+    }
+    return NULL;
+}
+
+static size_t count_unproven_cands(const cnet_core *c)
+{
+    size_t cnt = 0u;
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        if (c->cands[i].used && !c->cands[i].proven && !c->cands[i].pinned && c->cands[i].path_idx < 0) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+static cnet_route_cand *cand_alloc_slot(cnet_core *c, bool is_pinned)
+{
+    size_t unproven = count_unproven_cands(c);
+    if (!is_pinned && unproven >= (CNET_MAX_CANDS / 2u)) {
+        /* Evict oldest unproven entry first */
+        int oldest = -1;
+        for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+            const cnet_route_cand *cd = &c->cands[i];
+            if (cd->used && !cd->proven && !cd->pinned && cd->path_idx < 0 && !cd->dialing) {
+                if (oldest < 0 || (int32_t)(cd->last_seen_ms - c->cands[oldest].last_seen_ms) < 0) {
+                    oldest = (int)i;
+                }
+            }
+        }
+        if (oldest >= 0) {
+            memset(&c->cands[oldest], 0, sizeof(c->cands[oldest]));
+            c->cands[oldest].path_idx = -1;
+            return &c->cands[oldest];
+        }
+        return NULL;
+    }
+
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        if (!c->cands[i].used) {
+            c->cands[i].path_idx = -1;
+            return &c->cands[i];
+        }
+    }
+    /* Full: evict oldest unproven unused entry */
+    int oldest = -1;
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        const cnet_route_cand *cd = &c->cands[i];
+        if (cd->used && !cd->proven && !cd->pinned && cd->path_idx < 0 && !cd->dialing) {
+            if (oldest < 0 || (int32_t)(cd->last_seen_ms - c->cands[oldest].last_seen_ms) < 0) {
+                oldest = (int)i;
+            }
+        }
+    }
+    if (oldest >= 0) {
+        memset(&c->cands[oldest], 0, sizeof(c->cands[oldest]));
+        c->cands[oldest].path_idx = -1;
+        return &c->cands[oldest];
+    }
+    return NULL;
+}
 
 void cnet_known_on_found(cnet_core *c, cnet_link *l, const cnet_addr *a)
 {
@@ -416,53 +548,40 @@ void cnet_known_on_found(cnet_core *c, cnet_link *l, const cnet_addr *a)
     if (a->has_node_id && memcmp(a->node_id, c->node_id, CNET_NODE_ID_LEN) == 0) {
         return;
     }
-
-    cnet_known_peer *kp = NULL;
-    for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
-        if (c->known[i].used && addr_equal(&c->known[i].addr, a)) {
-            kp = &c->known[i];
+    uint32_t now = cnet_pal_now_ms();
+    cnet_route_cand *cd = NULL;
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        if (c->cands[i].used && c->cands[i].link == l && addr_equal(&c->cands[i].addr, a)) {
+            cd = &c->cands[i];
             break;
         }
     }
-    bool is_new = false;
-    if (!kp) {
-        for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
-            if (!c->known[i].used) {
-                kp = &c->known[i];
-                is_new = true;
-                break;
-            }
-        }
-    }
-    if (!kp) {
-        CNET_LOGW("core", "known peer table full");
-        return;
-    }
-
     bool is_static = !a->has_node_id;
-    bool pinned = is_static || (!is_new && kp->pinned);
-    /* BLE GATT peripherals cannot initiate toward a GATT central; kind==2 peers always dial out. */
-    bool should_init = pinned || (a->kind == 2u) || (memcmp(c->node_id, a->node_id, CNET_NODE_ID_LEN) < 0);
-    if (is_new) {
-        memset(kp, 0, sizeof(*kp));
-        kp->used = true;
-        kp->pinned = pinned;
-        kp->session = -1;
-        kp->next_try_ms = cnet_pal_now_ms();
-        kp->backoff_ms = should_init ? 1000u : 0u;
-    } else {
-        kp->pinned = pinned;
-        if (should_init && (kp->backoff_ms == 0u || (!kp->addr.has_node_id && a->has_node_id))) {
-            if (kp->backoff_ms == 0u) {
-                kp->backoff_ms = 1000u;
-            }
-            kp->next_try_ms = cnet_pal_now_ms();
-        } else if (!should_init) {
-            kp->backoff_ms = 0u;
+    bool is_new = (cd == NULL);
+    if (!cd) {
+        cd = cand_alloc_slot(c, is_static);
+        if (!cd) {
+            CNET_LOGW("core", "candidate table full");
+            return;
         }
+        memset(cd, 0, sizeof(*cd));
+        cd->used = true;
+        cd->path_idx = -1;
+        cd->first_seen_ms = now;
+        cd->flap_at_ms = now;
+        cd->next_try_ms = now;
     }
-    kp->addr = *a;
-    kp->link = l;
+    bool pinned = is_static || (!is_new && cd->pinned);
+    cd->pinned = pinned;
+    cd->auto_dial = true;
+    cd->link = l;
+    cd->addr = *a;
+    cd->last_seen_ms = now;
+    /* Link re-appearing resets backoff so healthy reconnect happens promptly */
+    if (!is_new && cd->path_idx < 0 && !cd->dialing && cd->backoff_lvl > 0u) {
+        cd->backoff_lvl = 0u;
+        cd->next_try_ms = now;
+    }
 }
 
 void cnet_known_on_lost(cnet_core *c, cnet_link *l, const cnet_addr *a)
@@ -470,29 +589,84 @@ void cnet_known_on_lost(cnet_core *c, cnet_link *l, const cnet_addr *a)
     if (!c || !a) {
         return;
     }
-    for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
-        if (c->known[i].used && c->known[i].link == l && addr_equal(&c->known[i].addr, a)) {
-            if (c->known[i].pinned) {
-                c->known[i].addr.has_node_id = false;
-                memset(c->known[i].addr.node_id, 0, sizeof(c->known[i].addr.node_id));
-            } else {
-                c->known[i].used = false;
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        cnet_route_cand *cd = &c->cands[i];
+        if (cd->used && cd->link == l && addr_equal(&cd->addr, a)) {
+            if (cd->pinned) {
+                cd->addr.has_node_id = false;
+                memset(cd->addr.node_id, 0, sizeof(cd->addr.node_id));
+            } else if (cd->path_idx < 0 && !cd->dialing) {
+                cd->used = false;
             }
             return;
         }
     }
 }
 
-static bool core_has_ready_peer_id(const cnet_core *c, const uint8_t peer_id[CNET_NODE_ID_LEN])
+static bool cand_should_initiate(const cnet_core *c, const cnet_route_cand *cd,
+                                 const cnet_session *s, uint32_t now_ms)
 {
-    for (size_t i = 0u; i < CNET_MAX_SESSIONS; i++) {
-        const cnet_session *s = &c->sessions[i];
-        if (s->state == CNET_SS_READY &&
-            memcmp(s->peer_id, peer_id, CNET_NODE_ID_LEN) == 0) {
+    if (!cd->link || !cd->link->ops) {
+        return false;
+    }
+    uint8_t flags = cd->link->ops->caps.flags;
+    if (cd->pinned || (flags & CNET_LINKF_INITIATOR_ONLY) != 0u) {
+        return true;
+    }
+    if (s) {
+        if (cnet_sess_is_owner(c, s)) {
             return true;
         }
+        return (int32_t)(now_ms - cd->first_seen_ms) >= 2000;
     }
-    return false;
+    if (cd->addr.has_node_id) {
+        if (memcmp(c->node_id, cd->addr.node_id, CNET_NODE_ID_LEN) < 0) {
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+static uint32_t count_node_dials(const cnet_core *c)
+{
+    uint32_t d = 0u;
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        if (c->cands[i].used && c->cands[i].dialing) {
+            d++;
+        }
+    }
+    return d;
+}
+
+static void dial_cand(cnet_core *c, cnet_route_cand *cd, uint32_t now_ms, bool has_active)
+{
+    if (!cd->link || !cd->link->opened || !cd->link->ops || !cd->link->ops->connect) {
+        return;
+    }
+    if (cd->dialing || cd->path_idx >= 0) {
+        return;
+    }
+    uint32_t base_b = has_active
+        ? (2000u << ((cd->backoff_lvl < 4u) ? cd->backoff_lvl : 4u))
+        : (250u << ((cd->backoff_lvl < 2u) ? cd->backoff_lvl : 2u));
+    if (has_active && base_b > 30000u) {
+        base_b = 30000u;
+    } else if (!has_active && cd->link->ops->caps.cost_tier >= 2u && base_b > 5000u) {
+        base_b = 5000u;
+    }
+    cd->tried = true;
+    cd->last_try_ms = now_ms;
+    cd->next_try_ms = now_ms + base_b;
+    cnet_status st = cd->link->ops->connect(cd->link, cd->link->user, &cd->addr);
+    if (st == CNET_OK) {
+        cd->dialing = true;
+    } else {
+        if (cd->backoff_lvl < 4u) {
+            cd->backoff_lvl++;
+        }
+        cd->next_try_ms = now_ms + backoff_jitter_ms(base_b, (uint32_t)(cd - c->cands) + 1u);
+    }
 }
 
 void cnet_known_tick(cnet_core *c, uint32_t now_ms)
@@ -500,26 +674,184 @@ void cnet_known_tick(cnet_core *c, uint32_t now_ms)
     if (!c) {
         return;
     }
-    for (size_t i = 0u; i < CNET_MAX_KNOWN_PEERS; i++) {
-        cnet_known_peer *kp = &c->known[i];
-        if (!kp->used || kp->session >= 0 || kp->backoff_ms == 0u) {
+    uint32_t node_dials = count_node_dials(c);
+
+    /* Decay flaps and clear expired dial timers */
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        cnet_route_cand *cd = &c->cands[i];
+        if (!cd->used) {
             continue;
         }
-        if (kp->addr.has_node_id && core_has_ready_peer_id(c, kp->addr.node_id)) {
+        if (cd->flap_base > 0u) {
+            uint32_t dt = now_ms - cd->flap_at_ms;
+            if (dt >= 250u) {
+                cd->flap_base = cnet_flap_decay(cd->flap_base, dt);
+                cd->flap_at_ms = now_ms;
+            }
+        }
+        if (cd->dialing && cd->link && cd->link->ops) {
+            uint32_t sm = cd->link->ops->caps.setup_ms ? cd->link->ops->caps.setup_ms : 3000u;
+            if ((int32_t)(now_ms - (cd->last_try_ms + sm)) >= 0) {
+                cd->dialing = false;
+                if (node_dials > 0u) {
+                    node_dials--;
+                }
+                if (cd->backoff_lvl < 4u) {
+                    cd->backoff_lvl++;
+                }
+                uint32_t base = 2000u << ((cd->backoff_lvl < 4u) ? cd->backoff_lvl : 4u);
+                if (base > 30000u) {
+                    base = 30000u;
+                }
+                cd->next_try_ms = now_ms + backoff_jitter_ms(base, (uint32_t)i + 1u);
+            }
+        }
+    }
+
+    /* Group candidates by known node_id (or standalone if !has_node_id) */
+    bool handled[CNET_MAX_CANDS];
+    memset(handled, 0, sizeof(handled));
+
+    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+        if (!c->cands[i].used || handled[i]) {
             continue;
         }
-        if ((int32_t)(now_ms - kp->next_try_ms) < 0) {
+        cnet_route_cand *first = &c->cands[i];
+        if (!first->addr.has_node_id) {
+            handled[i] = true;
+            if (!first->auto_dial || first->path_idx >= 0 || first->dialing) {
+                continue;
+            }
+            if ((int32_t)(now_ms - first->next_try_ms) < 0) {
+                continue;
+            }
+            if (node_dials >= CNET_MAX_DIALS_NODE) {
+                continue;
+            }
+            if (!cand_should_initiate(c, first, NULL, now_ms)) {
+                continue;
+            }
+            dial_cand(c, first, now_ms, false);
+            if (first->dialing) {
+                node_dials++;
+            }
             continue;
         }
-        if (kp->link && kp->link->opened && kp->link->ops && kp->link->ops->connect) {
-            cnet_status st = kp->link->ops->connect(kp->link, kp->link->user, &kp->addr);
-            (void)st;
+
+        /* Collect up to 64 candidates matching first->addr.node_id */
+        size_t grp_idx[64];
+        int ng = 0;
+        for (size_t j = i; j < CNET_MAX_CANDS && ng < 64; j++) {
+            cnet_route_cand *cd = &c->cands[j];
+            if (cd->used && cd->addr.has_node_id &&
+                memcmp(cd->addr.node_id, first->addr.node_id, CNET_NODE_ID_LEN) == 0) {
+                handled[j] = true;
+                grp_idx[ng++] = j;
+            }
         }
-        kp->next_try_ms = now_ms + kp->backoff_ms;
-        uint32_t next_b = kp->backoff_ms * 2u;
-        if (next_b > 30000u) {
-            next_b = 30000u;
+
+        cnet_session *s = cnet_sess_find_by_id(c, first->addr.node_id);
+        cnet_cand view[64];
+        cnet_sel tmp_sel;
+        cnet_sel_init(&tmp_sel);
+        if (s) {
+            tmp_sel.active = -1;
+            tmp_sel.active_since = s->sel.active_since;
         }
-        kp->backoff_ms = next_b;
+        int peer_dials = 0;
+        for (int k = 0; k < ng; k++) {
+            cnet_route_cand *cd = &c->cands[grp_idx[k]];
+            const cnet_link_caps *caps = &cd->link->ops->caps;
+            memset(&view[k], 0, sizeof(view[k]));
+            view[k].standby_mode = caps->standby_mode;
+            view[k].fault_domain = caps->fault_domain;
+            view[k].power_units = caps->power_units;
+            view[k].resource_mask = caps->resource_mask;
+            view[k].dialing = cd->dialing;
+            view[k].tried = cd->tried;
+            view[k].last_try = cd->last_try_ms;
+            view[k].challenging = cd->challenging;
+            view[k].challenge_since = cd->challenge_since;
+            view[k].score = cnet_score_calc(caps, cd->last_srtt_ms, cd->last_rttvar_ms, cd->flap_base);
+
+            bool connected = false;
+            if (cd->path_idx >= 0 && cd->path_idx < CNET_MAX_PATHS) {
+                cnet_path *p = &c->paths[cd->path_idx];
+                if (p->gen == cd->path_gen &&
+                    (p->state == CNET_PS_ACTIVE || p->state == CNET_PS_STANDBY || p->state == CNET_PS_DRAINING)) {
+                    connected = true;
+                    view[k].health = p->health;
+                    if (p->rtt_inited) {
+                        view[k].score = cnet_score_calc(caps, p->srtt8 / 8, p->rttvar4 / 4, cd->flap_base);
+                    }
+                    if (s && s->active_path_idx == p->index) {
+                        tmp_sel.active = k;
+                    }
+                }
+            }
+            view[k].connected = connected;
+            if (cd->dialing) {
+                peer_dials++;
+            }
+
+            uint32_t delay = caps->dial_delay_ms;
+            if ((!s || s->active_path_idx < 0) && caps->cost_tier >= 2u && delay > 1000u) {
+                delay = 1000u;
+            }
+            bool boot_ok = ((int32_t)(now_ms - (cd->first_seen_ms + delay)) >= 0);
+            bool back_ok = connected || ((int32_t)(now_ms - cd->next_try_ms) >= 0);
+            view[k].present = boot_ok && (connected || (cd->auto_dial && back_ok && cand_should_initiate(c, cd, s, now_ms)));
+        }
+
+        if (s && s->state == CNET_SS_READY && tmp_sel.active >= 0) {
+            cnet_select(view, ng, &tmp_sel, now_ms);
+            for (int k = 0; k < ng; k++) {
+                cnet_route_cand *cd = &c->cands[grp_idx[k]];
+                cd->challenging = view[k].challenging;
+                cd->challenge_since = view[k].challenge_since;
+            }
+            if (tmp_sel.active >= 0) {
+                cnet_route_cand *ac = &c->cands[grp_idx[tmp_sel.active]];
+                if (ac->path_idx >= 0 && ac->path_idx != s->active_path_idx &&
+                    cnet_sess_is_owner(c, s)) {
+                    cnet_sess_attach_path(c, s, &c->paths[ac->path_idx], true);
+                    s->sel.active_since = tmp_sel.active_since;
+                }
+            }
+        }
+
+        bool has_active = (tmp_sel.active >= 0);
+        /* Avoid running a second full handshake while initial handshake is pending */
+        if (s && s->state != CNET_SS_READY && s->state != CNET_SS_GRACE) {
+            continue;
+        }
+        cnet_actions act = cnet_plan(view, ng, &tmp_sel, CNET_MAX_STANDBY, (int)c->max_power_units);
+
+        for (int k = 0; k < ng; k++) {
+            cnet_route_cand *cd = &c->cands[grp_idx[k]];
+            if ((act.close & ((uint64_t)1u << (unsigned)k)) != 0u && cd->path_idx >= 0) {
+                cnet_path *p = &c->paths[cd->path_idx];
+                if (p->gen == cd->path_gen) {
+                    /* Healthy replacement gets no backoff */
+                    if (p->health == CNET_GOOD) {
+                        cd->backoff_lvl = 0u;
+                    }
+                    cnet_path_close(c, p, CNET_OK, true);
+                }
+            }
+        }
+        for (int k = 0; k < ng; k++) {
+            cnet_route_cand *cd = &c->cands[grp_idx[k]];
+            if ((act.dial & ((uint64_t)1u << (unsigned)k)) != 0u &&
+                !cd->dialing && cd->path_idx < 0 &&
+                peer_dials < CNET_MAX_DIALS_PEER &&
+                node_dials < CNET_MAX_DIALS_NODE) {
+                dial_cand(c, cd, now_ms, has_active);
+                if (cd->dialing) {
+                    peer_dials++;
+                    node_dials++;
+                }
+            }
+        }
     }
 }

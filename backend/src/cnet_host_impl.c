@@ -61,7 +61,7 @@ static cnet_status host_link_register(cnet_ctx *ctx, const cnet_link_ops *ops,
                                       void *user, cnet_link **out)
 {
     if (!ctx || !ctx->core || !ops || ops->struct_size < sizeof(cnet_link_ops) ||
-        !ops->open || !ops->connect || !ops->send || !ops->disconnect) {
+        !ops->open || !ops->connect || !ops->writable || !ops->send || !ops->disconnect) {
         return CNET_E_INVAL;
     }
     cnet_core *c = ctx->core;
@@ -81,6 +81,7 @@ static cnet_status host_link_register(cnet_ctx *ctx, const cnet_link_ops *ops,
     l->ops = ops;
     l->user = user;
     l->plugin_idx = ctx->plugin_idx;
+    l->index = (uint8_t)slot;
     l->opened = false;
     if (slot >= c->n_links) {
         c->n_links = (uint8_t)(slot + 1u);
@@ -277,6 +278,9 @@ void cnet_host_fill(cnet_core *c)
     c->host.link_conn_up = host_link_conn_up;
     c->host.link_rx = host_link_rx;
     c->host.link_conn_down = host_link_conn_down;
+    c->host.blk_alloc = cnet_blk_alloc;
+    c->host.blk_alloc_ctrl = cnet_blk_alloc_ctrl;
+    c->host.blk_free = cnet_blk_free;
     c->host.log = cnet_pal_log;
     c->host.cfg_get = host_cfg_get;
     c->host.now_ms = cnet_pal_now_ms;

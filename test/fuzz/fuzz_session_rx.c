@@ -49,7 +49,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     cnet_session *sb = cnet_core_find_session(&b, "fuzz-a");
     if (sb) {
-        cnet_sess_on_bytes(&b, sb, data, size);
+        cnet_path *pb = cnet_sess_active_path(&b, sb);
+        if (pb) {
+            cnet_path_on_bytes(&b, pb, data, size);
+        }
     }
 
     cnet_core_deinit(&a);

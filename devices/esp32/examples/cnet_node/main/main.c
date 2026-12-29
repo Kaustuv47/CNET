@@ -1,8 +1,10 @@
 #include "cnet/cnet_core.h"
 
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -230,7 +232,14 @@ static void cnet_core_task(void *arg)
         return;
     }
 
-    ESP_LOGI(TAG, "cnet_node started as '%s'", s_core.name);
+    ESP_LOGI(TAG, "cnet_node v%d/w%d started as '%s' (heap=%u largest=%u core=%u sess=%u path=%u cand=%u)",
+             CNET_PROTO_VERSION, CNET_WIRE_VERSION, s_core.name,
+             (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)sizeof(cnet_core),
+             (unsigned)sizeof(cnet_session),
+             (unsigned)sizeof(cnet_path),
+             (unsigned)sizeof(cnet_route_cand));
     for (;;) {
         (void)cnet_core_step(&s_core, CNET_TICK_MS);
         (void)esp_task_wdt_reset();
