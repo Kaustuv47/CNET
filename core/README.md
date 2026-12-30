@@ -4,7 +4,7 @@ Platform-independent C11 implementation of the CNET protocol core, codecs, sessi
 
 ## Single Source of Truth
 
-- [sources.cmake](sources.cmake) declares `CNET_BACKEND_CODEC_SRCS`, `CNET_BACKEND_CORE_SRCS`, `CNET_BACKEND_SIM_PAL_SRCS`, and include dirs for CMake and ESP-IDF consumers (`daemon/CMakeLists.txt`, `daemon/esp32/cnet-core/CMakeLists.txt`, and `application/terminal/CMakeLists.txt`).
+- [sources.cmake](sources.cmake) declares `CNET_BACKEND_CODEC_SRCS`, `CNET_BACKEND_CORE_SRCS`, `CNET_BACKEND_SIM_PAL_SRCS`, and include dirs for CMake and ESP-IDF consumers (`daemon/CMakeLists.txt`, `daemon/ESP32-D0WD-V3/cnet-core/CMakeLists.txt`, and `application/terminal/CMakeLists.txt`).
 - Consumers supply:
   - `mbedcrypto` / `mbedtls` (`gcm.h`, `md.h`, `platform_util.h`, `sha256.h` used by `src/crypto/crypto_mbedtls.c`)
   - A platform implementation of `include/cnet/cnet_pal.h` (e.g., `pal_posix.c`, `pal_esp_idf.c`, or the built-in `pal_sim/pal_sim.c`)

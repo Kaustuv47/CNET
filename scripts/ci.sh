@@ -57,7 +57,7 @@ if ! command -v idf.py >/dev/null 2>&1 && [ -f "$HOME/SDK/esp/export.sh" ]; then
     . "$HOME/SDK/esp/export.sh" >/dev/null
 fi
 if command -v idf.py >/dev/null 2>&1; then
-    (cd daemon/esp32/cnet_node && idf.py build)
+    (cd daemon/ESP32-D0WD-V3/cnet_node && idf.py build)
 else
     echo "idf.py not found; skipping ESP32 firmware build"
 fi

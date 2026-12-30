@@ -580,7 +580,7 @@ Each message is **`uint32_le payload_len`** (`<= 65536` bytes) followed by **`pa
 ## 14. Porting CNET to a New Device or Language
 
 ### Option A: Porting the C11 CNET Core (`core/`) to a New OS or MCU
-Create `daemon/<your_device>/` and `plugins/<your_device>/` (mirroring `daemon/esp32/` / `plugins/esp32/` and `daemon/macos/` / `plugins/macos/`):
+Create `daemon/<your_device>/` and `plugins/<your_device>/` (mirroring `daemon/ESP32-D0WD-V3/` / `plugins/ESP32-D0WD-V3/` and `daemon/macos/` / `plugins/macos/`):
 
 1. **Choose a profile:** Define `CNET_PROFILE_LITE` (bare-metal/RTOS/MCU) or `CNET_PROFILE_FULL` (Linux/POSIX host), and link `crypto_mbedtls.c` + mbedTLS (`SHA-256`, `AES-GCM`) and all `core/src/*.c`.
 2. **Implement `cnet_pal.h` (`pal_<os>.c`):**

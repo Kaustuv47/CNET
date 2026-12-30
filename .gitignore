@@ -48,12 +48,12 @@ Makefile
 .DS_Store
 
 # ESP-IDF generated config & managed components (avoid committing Wi-Fi secrets)
-daemon/esp32/*/sdkconfig
-daemon/esp32/*/sdkconfig.old
-daemon/esp32/*/managed_components/
-daemon/esp32/*/dependencies.lock
+daemon/ESP32-D0WD-V3/*/sdkconfig
+daemon/ESP32-D0WD-V3/*/sdkconfig.old
+daemon/ESP32-D0WD-V3/*/managed_components/
+daemon/ESP32-D0WD-V3/*/dependencies.lock
 .cache/
-daemon/esp32/*/.cache/
+daemon/ESP32-D0WD-V3/*/.cache/
 
 # Python bytecode
 __pycache__/
