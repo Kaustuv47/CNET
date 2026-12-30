@@ -76,33 +76,14 @@ endif()
 find_package(Threads REQUIRED)
 
 # ---- Common Backend Core Library ----
-set(CNET_CORE_COMMON_SOURCES
-    backend/src/cnet_status.c
-    backend/src/cnet_pool.c
-    backend/src/cnet_cbor.c
-    backend/src/cnet_frame.c
-    backend/src/cnet_sig.c
-    backend/src/cnet_wire.c
-    backend/src/cnet_abil.c
-    backend/src/cnet_timer.c
-    backend/src/cnet_plugin_host.c
-    backend/src/cnet_host_impl.c
-    backend/src/cnet_core_ability.c
-    backend/src/cnet_path_sel.c
-    backend/src/cnet_core.c
-    backend/src/cnet_session.c
-    backend/src/cnet_hs.c
-    backend/src/cnet_dispatch.c
-    backend/src/crypto/crypto_mbedtls.c
-)
+include(${CMAKE_CURRENT_SOURCE_DIR}/backend/sources.cmake)
+add_subdirectory(backend)
+set(CNET_CORE_COMMON_SOURCES ${CNET_BACKEND_CORE_SRCS})
 
 set(CNET_MACOS_PAL_SOURCES
     devices/macos/backend/pal/pal_posix.c
 )
-set(CNET_SIM_PAL_SOURCES
-    backend/pal_sim/pal_sim.c
-    backend/pal_sim/sim_link.c
-)
+set(CNET_SIM_PAL_SOURCES ${CNET_BACKEND_SIM_PAL_SRCS})
 if(CNET_PROFILE STREQUAL "FULL")
     list(APPEND CNET_MACOS_PAL_SOURCES devices/macos/backend/pal/pal_posix_dl.c)
     list(APPEND CNET_SIM_PAL_SOURCES devices/macos/backend/pal/pal_posix_dl.c)
@@ -212,25 +193,23 @@ if(CNET_PROFILE STREQUAL "FULL")
     # ---- macOS SDK (libcnet static + shared) & tools (cnetd, cnet) ----
     add_library(libcnet_static STATIC
         devices/macos/backend/libcnet/libcnet.c
-        backend/src/cnet_cbor.c
-        backend/src/cnet_status.c
     )
     set_target_properties(libcnet_static PROPERTIES OUTPUT_NAME "cnet")
     target_include_directories(libcnet_static PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(libcnet_static PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(libcnet_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(libcnet_static PUBLIC ${CNET_SANITIZE_FLAGS})
+    target_link_libraries(libcnet_static PUBLIC cnet_backend_codecs)
 
     add_library(libcnet SHARED
         devices/macos/backend/libcnet/libcnet.c
-        backend/src/cnet_cbor.c
-        backend/src/cnet_status.c
     )
     set_target_properties(libcnet PROPERTIES OUTPUT_NAME "cnet")
     target_include_directories(libcnet PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(libcnet PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(libcnet PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(libcnet PUBLIC ${CNET_SANITIZE_FLAGS})
+    target_link_libraries(libcnet PRIVATE cnet_backend_codecs)
 
     add_executable(cnetd
         devices/macos/backend/cnetd/cnetd_main.c

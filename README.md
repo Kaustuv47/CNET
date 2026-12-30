@@ -23,6 +23,7 @@ sh daemon/scripts/ci.sh
 ```
 
 Individual subprojects also remain buildable standalone:
+- `cmake -S daemon/backend -B build/backend -DCNET_PROFILE=FULL` (or `LITE`)
 - `cmake -S daemon -B build/daemon ...`
 - `cmake -S application/terminal -B build/terminal`
 - `cd daemon/devices/esp32/examples/cnet_node && idf.py build` (fully offline — `espressif__mdns` 1.16.1 is vendored in `daemon/third_party/espressif__mdns`)

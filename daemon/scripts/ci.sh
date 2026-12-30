@@ -33,6 +33,16 @@ cmake -S . -B build/ci_TSAN -G Ninja \
 cmake --build build/ci_TSAN -j
 ctest --test-dir build/ci_TSAN --output-on-failure
 
+echo "=== Building standalone daemon/backend (FULL & LITE) ==="
+for prof in FULL LITE; do
+    bk_tmp="$(mktemp -d "${TMPDIR:-/tmp}/cnet_ci_backend_${prof}.XXXXXX")"
+    trap 'rm -rf "$bk_tmp"' EXIT
+    cmake -S daemon/backend -B "${bk_tmp}" -G Ninja -DCNET_PROFILE="${prof}"
+    cmake --build "${bk_tmp}" -j
+    rm -rf "${bk_tmp}"
+    trap - EXIT
+done
+
 echo "=== Building standalone application/terminal ==="
 term_tmp="$(mktemp -d "${TMPDIR:-/tmp}/cnet_ci_term.XXXXXX")"
 trap 'rm -rf "$term_tmp"' EXIT

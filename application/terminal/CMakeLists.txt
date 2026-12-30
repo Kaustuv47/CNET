@@ -8,17 +8,16 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     set(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../daemon")
     set(_TERM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion -Wmissing-prototypes -Werror)
+    include("${_CNET_ROOT}/backend/sources.cmake")
 
     add_library(cnet_terminal_backend STATIC
         term_backend.c
         ${_CNET_ROOT}/devices/macos/backend/libcnet/libcnet.c
-        ${_CNET_ROOT}/backend/src/cnet_cbor.c
-        ${_CNET_ROOT}/backend/src/cnet_sig.c
-        ${_CNET_ROOT}/backend/src/cnet_status.c
+        ${CNET_BACKEND_CODEC_SRCS}
     )
     target_include_directories(cnet_terminal_backend PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
-        ${_CNET_ROOT}/backend/include
+        ${CNET_BACKEND_INCLUDE_DIR}
     )
     target_compile_definitions(cnet_terminal_backend PUBLIC CNET_PROFILE_FULL)
     target_compile_options(cnet_terminal_backend PRIVATE ${_TERM_WARN_FLAGS})
@@ -26,16 +25,14 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(cnet_terminal main.c)
     target_include_directories(cnet_terminal PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
-        ${_CNET_ROOT}/backend/include
+        ${CNET_BACKEND_INCLUDE_DIR}
     )
     target_compile_options(cnet_terminal PRIVATE ${_TERM_WARN_FLAGS})
     target_link_libraries(cnet_terminal PRIVATE cnet_terminal_backend)
     install(TARGETS cnet_terminal RUNTIME DESTINATION bin)
 else()
-    get_filename_component(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../daemon" ABSOLUTE)
     add_library(cnet_terminal_backend STATIC
         term_backend.c
-        ${_CNET_ROOT}/backend/src/cnet_sig.c
     )
     target_include_directories(cnet_terminal_backend PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
