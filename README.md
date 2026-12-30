@@ -22,7 +22,8 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
   - `devices/esp32/backend/` — FreeRTOS ESP-IDF PAL (`pal/pal_esp_idf.c`) and `cnet-core` ESP-IDF component (`cnet-core/`).
   - `devices/esp32/plugins/` — Standalone ESP32 plugin ESP-IDF components split into `com/` (`cnet-plugin-wifi/`, `cnet-plugin-serial/`, `cnet-plugin-bluetooth/`) and `app/` (`cnet-plugin-gpio/`).
   - `devices/esp32/examples/cnet_node/` — Complete ESP-IDF firmware example.
-- `terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
+- `application/` — End-user applications built on CNET:
+  - `application/terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
 - `tools/` — Header/vector checker (`check_headers.sh`) and golden vector generator (`gen_vectors.py`).
 - `test/` — Unity unit suites, two-core simulation tests (`test/sim/test_safety.c`), golden wire vectors (`test/golden/vectors.txt`), integration demo (`test/integration/demo_gpio.sh`), and libFuzzer targets.
 
