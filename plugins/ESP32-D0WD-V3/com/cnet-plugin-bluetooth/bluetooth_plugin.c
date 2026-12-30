@@ -103,6 +103,13 @@ static void bt_stop(void *state)
     ble_nimble_esp_stop();
 }
 
+static void bt_on_peer_lost(void *state, uint16_t session, const char *peer_name)
+{
+    (void)state;
+    (void)peer_name;
+    ble_nimble_on_peer_lost(session);
+}
+
 static const cnet_plugin s_bt_plugin = {
     CNET_ABI_VERSION,
     sizeof(cnet_plugin),
@@ -112,7 +119,7 @@ static const cnet_plugin s_bt_plugin = {
     bt_init,
     bt_start,
     bt_stop,
-    NULL
+    bt_on_peer_lost
 };
 
 CNET_COM_PLUGIN(bluetooth, s_bt_plugin)

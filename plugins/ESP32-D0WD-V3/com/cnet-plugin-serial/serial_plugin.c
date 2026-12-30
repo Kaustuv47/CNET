@@ -86,8 +86,9 @@ static void queue_ctrl_hello_locked(esp_serial_state *st)
 {
     uint8_t wire[CNET_SER_WIRE_MAX];
     size_t wlen = 0u;
-    if (cnet_ser_link_encode_hello(&st->link_st, wire, sizeof(wire), &wlen)) {
-        (void)tx_push_locked(st, wire, wlen);
+    if (cnet_ser_link_encode_hello(&st->link_st, wire, sizeof(wire), &wlen) &&
+        !tx_push_locked(st, wire, wlen) && st->host && st->host->log) {
+        st->host->log(1 /* WARN */, "link", "serial TX ring full, dropped HELLO");
     }
 }
 
@@ -95,8 +96,9 @@ static void queue_ctrl_reset_locked(esp_serial_state *st)
 {
     uint8_t wire[CNET_SER_WIRE_MAX];
     size_t wlen = 0u;
-    if (cnet_ser_link_encode_reset(&st->link_st, wire, sizeof(wire), &wlen)) {
-        (void)tx_push_locked(st, wire, wlen);
+    if (cnet_ser_link_encode_reset(&st->link_st, wire, sizeof(wire), &wlen) &&
+        !tx_push_locked(st, wire, wlen) && st->host && st->host->log) {
+        st->host->log(1 /* WARN */, "link", "serial TX ring full, dropped RESET");
     }
 }
 
@@ -404,6 +406,9 @@ static void serial_op_close(cnet_link *l, void *user)
 
         for (int i = 0; i < 50 && st->running; i++) {
             vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (st->running && st->host && st->host->log) {
+            st->host->log(1 /* WARN */, "link", "serial task did not stop within 500ms");
         }
     }
     if (st->driver_installed) {

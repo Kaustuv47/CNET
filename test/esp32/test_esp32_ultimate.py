@@ -418,9 +418,9 @@ def run_gpio_suite(
     suite.check("gpio 1s toggle cycles", do_toggles)
 
     def do_hold() -> str:
-        d.call_ok(peer, f"cnet.gpio/{pin}", "write", "level=1", "hold_ms=400")
+        d.call_ok(peer, f"cnet.gpio/{pin}", "write", "level=1", "hold_ms=800")
         hi = d.call_ok(peer, f"cnet.gpio/{pin}", "read")
-        time.sleep(0.7)
+        time.sleep(1.1)
         rev = d.call_ok(peer, f"cnet.gpio/{pin}", "read")
         if hi != "[1]" or rev != "[0]":
             raise AssertionError(f"expected [1]->[0], got {hi}->{rev}")
@@ -471,12 +471,28 @@ def run_gpio_suite(
     except Exception as exc:
         suite.fail(f"gpio.watch: {exc}")
 
-    # Safety: disallowed pin must fail
-    rc, st, _ = d.call(peer, "cnet.gpio/3", "write", "level=1")
-    if rc != 0 or (st is not None and st != 0):
-        suite.ok("gpio safety: disallowed pin #3 rejected")
-    else:
-        suite.fail("gpio safety: disallowed pin #3 was NOT rejected")
+    # Safety: disallowed, flash, unbonded, and out-of-range pins must fail
+    for bad_pin in (3, 6, 20, 40):
+        rc, st, _ = d.call(peer, f"cnet.gpio/{bad_pin}", "write", "level=1")
+        if rc != 0 or (st is not None and st != 0):
+            suite.ok(f"gpio safety: invalid/disallowed pin #{bad_pin} rejected")
+        else:
+            suite.fail(f"gpio safety: invalid/disallowed pin #{bad_pin} was NOT rejected")
+
+    # Watching an output pin must preserve output mode & level
+    try:
+        d.call_ok(peer, f"cnet.gpio/{pin}", "set_mode", "mode=out")
+        d.call_ok(peer, f"cnet.gpio/{pin}", "write", "level=1")
+        d.call_ok(peer, f"cnet.gpio/{pin}", "watch", "edge=both")
+        rd_out = d.call_ok(peer, f"cnet.gpio/{pin}", "read")
+        d.call_ok(peer, f"cnet.gpio/{pin}", "watch", "edge=off")
+        d.call_ok(peer, f"cnet.gpio/{pin}", "write", "level=0")
+        if rd_out == "[1]":
+            suite.ok(f"gpio.watch preserves output mode on pin #{pin}")
+        else:
+            suite.fail(f"gpio.watch wiped output mode on pin #{pin}: read={rd_out}")
+    except Exception as exc:
+        suite.fail(f"gpio.watch output-mode check: {exc}")
 
     def restore_pin() -> str:
         d.call_ok(peer, f"cnet.gpio/{pin}", "set_mode", "mode=out")
@@ -486,6 +502,51 @@ def run_gpio_suite(
     suite.check(f"gpio #{pin} restored to out=0", restore_pin)
     other_pin = 5 if pin == 2 else 2
     suite.check(f"gpio/{other_pin} read OK", lambda: d.call_ok(peer, f"cnet.gpio/{other_pin}", "read"))
+
+
+def run_fs_suite(suite: Suite, d: Daemon, peer: str) -> None:
+    suite.section("3b. App Capability: cnet.fs (SPIFFS)")
+    fname = "cnet_ut.txt"
+    hello_hex = b"hello".hex()
+    tail_hex = b"-cnet".hex()
+    full_hex = b"hello-cnet".hex()
+    cnet_hex = b"cnet".hex()
+    try:
+        rc, st, _ = d.call(peer, "cnet.fs/0", "remove", f"path={fname}")
+        _ = (rc, st)  # ignore if absent
+        w1 = d.call_ok(peer, "cnet.fs/0", "write", f"path={fname}", "offset=0", f"data={hello_hex}")
+        if w1 != "[5]":
+            raise AssertionError(f"write returned {w1}")
+        ap1 = d.call_ok(peer, "cnet.fs/0", "append", f"path={fname}", f"data={tail_hex}")
+        if ap1 != "[5]":
+            raise AssertionError(f"append returned {ap1}")
+        st1 = d.call_ok(peer, "cnet.fs/0", "stat", f"path={fname}")
+        if not st1.startswith("[10, false"):
+            raise AssertionError(f"stat returned {st1}")
+        rd1 = d.call_ok(peer, "cnet.fs/0", "read", f"path={fname}", "offset=0", "len=32")
+        if full_hex not in rd1.lower():
+            raise AssertionError(f"read returned {rd1}")
+        rd2 = d.call_ok(peer, "cnet.fs/0", "read", f"path={fname}", "offset=6", "len=4")
+        if cnet_hex not in rd2.lower():
+            raise AssertionError(f"offset read returned {rd2}")
+        ls1 = d.call_ok(peer, "cnet.fs/0", "list", "path=.", "start=0")
+        if fname not in ls1:
+            raise AssertionError(f"list missing {fname}: {ls1}")
+        d.call_ok(peer, "cnet.fs/0", "remove", f"path={fname}")
+        suite.ok("fs CRUD: write/append/stat/read/offset-read/list/remove OK")
+    except Exception as exc:
+        suite.fail(f"fs CRUD: {exc}")
+
+    for label, op, kv in (
+        ("traversal_read", "read", ("path=../secret", "offset=0", "len=16")),
+        ("abs_write", "write", ("path=/spiffs/bad.txt", "offset=0", "data=78")),
+        ("mkdir_flat_spiffs", "mkdir", ("path=subdir",)),
+    ):
+        rc, st, _ = d.call(peer, "cnet.fs/0", op, *kv)
+        if rc != 0 or (st is not None and st != 0):
+            suite.ok(f"fs safety/{label}: rejected (rc={rc}, st={st})")
+        else:
+            suite.fail(f"fs safety/{label}: unexpectedly succeeded")
 
 
 def run_failover_case(
@@ -682,7 +743,7 @@ def run_negative_rpc_and_ctrl_suite(
     expect_rejected("wifi_connect_missing_ssid", "cnet.wifi/0", "connect")
     expect_rejected("bt_wrong_instance", "cnet.bluetooth/1", "status")
     expect_rejected("bt_connect_bad_addr", "cnet.bluetooth/0", "connect", "addr=not-a-mac")
-    expect_rejected("bt_gatt_write_disconnected", "cnet.bluetooth/0", "gatt_write", "svc=1800", "chr=2a00", "val=h'01'")
+    expect_rejected("bt_gatt_write_disconnected", "cnet.bluetooth/0", "gatt_write", "svc=1800", "chr=2a00", "val=01")
 
     # Post-negative-storm liveness check
     try:
@@ -861,7 +922,7 @@ def main() -> int:
                 else:
                     suite.fail(f"instances missing gpio{args.pin}: {inst_out}")
 
-                for ab in ("cnet.gpio", "cnet.wifi", "cnet.bluetooth"):
+                for ab in ("cnet.gpio", "cnet.fs", "cnet.wifi", "cnet.bluetooth"):
                     rc, out = d.cli("describe", args.peer, ab)
                     if rc == 0:
                         suite.ok(f"describe {ab} OK")
@@ -870,6 +931,9 @@ def main() -> int:
 
                 # 3. App capability: cnet.gpio
                 run_gpio_suite(suite, d, args.peer, args.pin, args.watch_pin, args.cycles, args.interval)
+
+                # 3b. App capability: cnet.fs
+                run_fs_suite(suite, d, args.peer)
 
                 # 4. Com capability: cnet.wifi
                 suite.section("4. Com Capability: cnet.wifi")

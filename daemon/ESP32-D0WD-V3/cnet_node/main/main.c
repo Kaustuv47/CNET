@@ -25,6 +25,9 @@ const cnet_plugin *cnet_com_plugin_entry_serial(void);
 #ifdef CONFIG_CNET_PLUGIN_GPIO
 const cnet_plugin *cnet_app_plugin_entry_gpio(void);
 #endif
+#ifdef CONFIG_CNET_PLUGIN_FS
+const cnet_plugin *cnet_app_plugin_entry_fs(void);
+#endif
 #ifdef CONFIG_CNET_PLUGIN_BLUETOOTH
 const cnet_plugin *cnet_com_plugin_entry_bluetooth(void);
 #endif
@@ -130,6 +133,9 @@ static const char *esp_cfg_get(void *user, const char *key)
     if (strcmp(key, "node.id") == 0) {
         return s_node_id_hex[0] ? s_node_id_hex : NULL;
     }
+    if (strcmp(key, "node.profile") == 0) {
+        return "0";
+    }
 #ifdef CONFIG_CNET_PLUGIN_WIFI
     if (strcmp(key, "wifi.port") == 0) {
         return s_wifi_port;
@@ -151,6 +157,26 @@ static const char *esp_cfg_get(void *user, const char *key)
     if (strcmp(key, "serial.baud") == 0) {
         return s_ser_baud;
     }
+    if (strcmp(key, "serial.role") == 0) {
+#  ifdef CONFIG_CNET_SERIAL_ROLE_INITIATOR
+        return "initiator";
+#  elif defined(CONFIG_CNET_SERIAL_ROLE_AUTO)
+        return "auto";
+#  else
+        return "responder";
+#  endif
+    }
+#endif
+#ifdef CONFIG_CNET_PLUGIN_FS
+    if (strcmp(key, "fs.partition") == 0) {
+        return CONFIG_CNET_FS_PARTITION_LABEL;
+    }
+    if (strcmp(key, "fs.mount_path") == 0) {
+        return CONFIG_CNET_FS_MOUNT_PATH;
+    }
+    if (strcmp(key, "fs.root_name") == 0) {
+        return CONFIG_CNET_FS_ROOT_NAME;
+    }
 #endif
 #ifdef CONFIG_CNET_PLUGIN_GPIO
     if (strcmp(key, "gpio.allowed") == 0) {
@@ -166,10 +192,6 @@ static const char *esp_cfg_get(void *user, const char *key)
 static void cnet_core_task(void *arg)
 {
     (void)arg;
-    esp_err_t wdt_rc = esp_task_wdt_add(NULL);
-    if (wdt_rc != ESP_OK) {
-        ESP_LOGW(TAG, "esp_task_wdt_add failed (%d)", (int)wdt_rc);
-    }
 
     cnet_config cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -212,6 +234,9 @@ static void cnet_core_task(void *arg)
 #ifdef CONFIG_CNET_PLUGIN_GPIO
     s_static_app_plugins[n_app++] = cnet_app_plugin_entry_gpio();
 #endif
+#ifdef CONFIG_CNET_PLUGIN_FS
+    s_static_app_plugins[n_app++] = cnet_app_plugin_entry_fs();
+#endif
     s_static_app_plugins[n_app] = NULL;
 
     cfg.static_com_plugins = s_static_com_plugins;
@@ -245,6 +270,10 @@ static void cnet_core_task(void *arg)
              (unsigned)sizeof(cnet_session),
              (unsigned)sizeof(cnet_path),
              (unsigned)sizeof(cnet_route_cand));
+    esp_err_t wdt_rc = esp_task_wdt_add(NULL);
+    if (wdt_rc != ESP_OK) {
+        ESP_LOGW(TAG, "esp_task_wdt_add failed (%d)", (int)wdt_rc);
+    }
     for (;;) {
         (void)cnet_core_step(&s_core, CNET_TICK_MS);
         (void)esp_task_wdt_reset();

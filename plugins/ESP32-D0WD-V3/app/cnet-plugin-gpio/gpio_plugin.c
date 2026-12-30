@@ -13,8 +13,28 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#define GPIO_MAX_PINS      64u
+#define GPIO_MAX_PINS      40u
 #define GPIO_MAX_WATCHES   16u
+
+/* ESP32-D0WD-V3 hardware pin guards: skip SPI flash (6-11) and unbonded pads (20,24,28-31). */
+static bool is_valid_esp32_pin(uint16_t pin)
+{
+    if (pin >= GPIO_MAX_PINS) {
+        return false;
+    }
+    if (pin >= 6u && pin <= 11u) {
+        return false;
+    }
+    if (pin == 20u || pin == 24u || (pin >= 28u && pin <= 31u)) {
+        return false;
+    }
+    return true;
+}
+
+static bool is_input_only_esp32_pin(uint16_t pin)
+{
+    return (pin >= 34u && pin <= 39u);
+}
 
 typedef enum {
     GMODE_IN = 0,
@@ -60,6 +80,7 @@ typedef struct gpio_state {
     QueueHandle_t    isr_queue;
     TaskHandle_t     isr_task;
     bool             isr_installed;
+    volatile bool    isr_stopping;
 } gpio_state;
 
 #ifndef CNET_PROFILE_FULL
@@ -119,10 +140,13 @@ static bool parse_allowed_pins(const char *spec, bool allowed[GPIO_MAX_PINS], si
             }
             hi = lo;
         }
-        if (hi >= GPIO_MAX_PINS) {
+        if (!is_valid_esp32_pin(hi)) {
             return false;
         }
         for (uint16_t pin = lo; pin <= hi; pin++) {
+            if (!is_valid_esp32_pin(pin)) {
+                return false;
+            }
             if (!allowed[pin]) {
                 allowed[pin] = true;
                 (*count_out)++;
@@ -190,7 +214,7 @@ typedef struct gpio_isr_ev {
 static void IRAM_ATTR gpio_isr_cb(void *arg)
 {
     gpio_hold_ctx *hc = (gpio_hold_ctx *)arg;
-    if (!hc || !hc->st || !hc->st->isr_queue) {
+    if (!hc || !hc->st || hc->st->isr_stopping || !hc->st->isr_queue) {
         return;
     }
     gpio_isr_ev ev;
@@ -235,6 +259,88 @@ static void gpio_isr_task_fn(void *arg)
     }
 }
 
+static void gpio_teardown_isr_if_idle(gpio_state *st)
+{
+    for (size_t i = 0u; i < GPIO_MAX_WATCHES; i++) {
+        if (st->watches[i].used && st->watches[i].edge != WEDGE_OFF) {
+            return;
+        }
+    }
+    if (!st->isr_task && !st->isr_queue) {
+        return;
+    }
+    st->isr_stopping = true;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (st->isr_task) {
+        vTaskDelete(st->isr_task);
+        st->isr_task = NULL;
+    }
+    if (st->isr_queue) {
+        vQueueDelete(st->isr_queue);
+        st->isr_queue = NULL;
+    }
+    st->isr_stopping = false;
+}
+
+static void gpio_sync_pin_intr(gpio_state *st, uint16_t pin)
+{
+    bool want_rise = false;
+    bool want_fall = false;
+    for (size_t i = 0u; i < GPIO_MAX_WATCHES; i++) {
+        const gpio_watch_sub *ws = &st->watches[i];
+        if (!ws->used || ws->pin != pin || ws->edge == WEDGE_OFF) {
+            continue;
+        }
+        if (ws->edge == WEDGE_RISE) {
+            want_rise = true;
+        } else if (ws->edge == WEDGE_FALL) {
+            want_fall = true;
+        } else if (ws->edge == WEDGE_BOTH) {
+            want_rise = true;
+            want_fall = true;
+        }
+    }
+
+    gpio_num_t gp = (gpio_num_t)pin;
+    if (!want_rise && !want_fall) {
+        if (st->isr_installed) {
+            (void)gpio_isr_handler_remove(gp);
+        }
+        (void)gpio_set_intr_type(gp, GPIO_INTR_DISABLE);
+        gpio_teardown_isr_if_idle(st);
+        return;
+    }
+
+    if (!st->isr_installed) {
+        esp_err_t irc = gpio_install_isr_service(0);
+        if (irc == ESP_OK || irc == ESP_ERR_INVALID_STATE) {
+            st->isr_installed = true;
+        }
+    }
+    st->isr_stopping = false;
+    if (!st->isr_queue) {
+        st->isr_queue = xQueueCreate(16, sizeof(gpio_isr_ev));
+    }
+    if (!st->isr_task && st->isr_queue) {
+        (void)xTaskCreate(gpio_isr_task_fn, "cnet_gpio_isr", 2560, st, 6, &st->isr_task);
+    }
+
+    st->hold_ctxs[pin].st = st;
+    st->hold_ctxs[pin].pin = pin;
+    gpio_int_type_t it = (want_rise && want_fall) ? GPIO_INTR_ANYEDGE :
+                         (want_rise ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE);
+    if (st->modes[pin] == GMODE_OUT && !is_input_only_esp32_pin(pin)) {
+        (void)gpio_set_direction(gp, GPIO_MODE_INPUT_OUTPUT);
+    } else {
+        (void)gpio_set_direction(gp, GPIO_MODE_INPUT);
+    }
+    (void)gpio_set_intr_type(gp, it);
+    if (st->isr_installed) {
+        (void)gpio_isr_handler_remove(gp);
+        (void)gpio_isr_handler_add(gp, gpio_isr_cb, &st->hold_ctxs[pin]);
+    }
+}
+
 static void gpio_hold_expire_cb(void *arg)
 {
     gpio_hold_ctx *hc = (gpio_hold_ctx *)arg;
@@ -265,6 +371,9 @@ static cnet_status gpio_op_write(cnet_ctx *ctx, void *user, const cnet_call *cal
     }
 
     uint16_t pin = call->instance;
+    if (is_input_only_esp32_pin(pin)) {
+        return CNET_E_ARGS;
+    }
     if (st->hold_timers[pin] != 0u) {
         st->host->timer_cancel(st->ctx, st->hold_timers[pin]);
         st->hold_timers[pin] = 0u;
@@ -313,6 +422,9 @@ static cnet_status gpio_op_set_mode(cnet_ctx *ctx, void *user, const cnet_call *
         return CNET_E_ARGS;
     }
     uint16_t pin = call->instance;
+    if (is_input_only_esp32_pin(pin) && mode != GMODE_IN) {
+        return CNET_E_ARGS;
+    }
     st->modes[pin] = (uint8_t)mode;
     gpio_num_t gp = (gpio_num_t)pin;
     if (mode == GMODE_OUT) {
@@ -321,12 +433,15 @@ static cnet_status gpio_op_set_mode(cnet_ctx *ctx, void *user, const cnet_call *
     } else if (mode == GMODE_IN) {
         (void)gpio_set_direction(gp, GPIO_MODE_INPUT);
         (void)gpio_set_pull_mode(gp, GPIO_FLOATING);
+        (void)hw_get_level(st, pin);
     } else if (mode == GMODE_IN_PU) {
         (void)gpio_set_direction(gp, GPIO_MODE_INPUT);
         (void)gpio_set_pull_mode(gp, GPIO_PULLUP_ONLY);
+        (void)hw_get_level(st, pin);
     } else {
         (void)gpio_set_direction(gp, GPIO_MODE_INPUT);
         (void)gpio_set_pull_mode(gp, GPIO_PULLDOWN_ONLY);
+        (void)hw_get_level(st, pin);
     }
     return CNET_OK;
 }
@@ -342,6 +457,9 @@ static cnet_status gpio_op_toggle(cnet_ctx *ctx, void *user, const cnet_call *ca
         return CNET_E_NOENT;
     }
     uint16_t pin = call->instance;
+    if (is_input_only_esp32_pin(pin)) {
+        return CNET_E_ARGS;
+    }
     if (st->hold_timers[pin] != 0u) {
         st->host->timer_cancel(st->ctx, st->hold_timers[pin]);
         st->hold_timers[pin] = 0u;
@@ -396,42 +514,7 @@ static cnet_status gpio_op_watch(cnet_ctx *ctx, void *user, const cnet_call *cal
         sub->edge = (uint8_t)edge;
     }
 
-    if (edge != WEDGE_OFF) {
-        if (!st->isr_installed) {
-            if (gpio_install_isr_service(0) == ESP_OK || gpio_isr_handler_add((gpio_num_t)pin, gpio_isr_cb, &st->hold_ctxs[pin]) == ESP_OK) {
-                st->isr_installed = true;
-            }
-        }
-        if (!st->isr_queue) {
-            st->isr_queue = xQueueCreate(32, sizeof(gpio_isr_ev));
-        }
-        if (!st->isr_task && st->isr_queue) {
-            (void)xTaskCreate(gpio_isr_task_fn, "cnet_gpio_isr", 3072, st, 6, &st->isr_task);
-        }
-        gpio_int_type_t it = GPIO_INTR_ANYEDGE;
-        if (edge == WEDGE_RISE) {
-            it = GPIO_INTR_POSEDGE;
-        } else if (edge == WEDGE_FALL) {
-            it = GPIO_INTR_NEGEDGE;
-        }
-        st->hold_ctxs[pin].st = st;
-        st->hold_ctxs[pin].pin = pin;
-        (void)gpio_set_direction((gpio_num_t)pin, GPIO_MODE_INPUT);
-        (void)gpio_set_intr_type((gpio_num_t)pin, it);
-        (void)gpio_isr_handler_add((gpio_num_t)pin, gpio_isr_cb, &st->hold_ctxs[pin]);
-    } else {
-        bool any_watch = false;
-        for (size_t i = 0u; i < GPIO_MAX_WATCHES; i++) {
-            if (st->watches[i].used && st->watches[i].pin == pin) {
-                any_watch = true;
-                break;
-            }
-        }
-        if (!any_watch) {
-            (void)gpio_isr_handler_remove((gpio_num_t)pin);
-            (void)gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_DISABLE);
-        }
-    }
+    gpio_sync_pin_intr(st, pin);
     return CNET_OK;
 }
 
@@ -548,12 +631,20 @@ static void gpio_stop(void *state)
     if (!st) {
         return;
     }
+    st->isr_stopping = true;
     for (size_t i = 0u; i < GPIO_MAX_PINS; i++) {
+        if (st->allowed[i]) {
+            if (st->isr_installed) {
+                (void)gpio_isr_handler_remove((gpio_num_t)i);
+            }
+            (void)gpio_set_intr_type((gpio_num_t)i, GPIO_INTR_DISABLE);
+        }
         if (st->hold_timers[i] != 0u) {
             st->host->timer_cancel(st->ctx, st->hold_timers[i]);
             st->hold_timers[i] = 0u;
         }
     }
+    vTaskDelay(pdMS_TO_TICKS(10));
     if (st->isr_task) {
         vTaskDelete(st->isr_task);
         st->isr_task = NULL;
@@ -577,7 +668,7 @@ static void gpio_on_peer_lost(void *state, uint16_t session, const char *peer_na
         return;
     }
     for (size_t i = 0u; i < GPIO_MAX_PINS; i++) {
-        if (st->allowed[i] && st->last_writer[i] == session) {
+        if (st->allowed[i] && st->last_writer[i] == session && !is_input_only_esp32_pin((uint16_t)i)) {
             if (st->hold_timers[i] != 0u) {
                 st->host->timer_cancel(st->ctx, st->hold_timers[i]);
                 st->hold_timers[i] = 0u;
@@ -586,9 +677,20 @@ static void gpio_on_peer_lost(void *state, uint16_t session, const char *peer_na
             st->last_writer[i] = 0xFFFFu;
         }
     }
+    bool dirty_pins[GPIO_MAX_PINS];
+    memset(dirty_pins, 0, sizeof(dirty_pins));
     for (size_t i = 0u; i < GPIO_MAX_WATCHES; i++) {
         if (st->watches[i].used && st->watches[i].session == session) {
+            uint16_t wp = st->watches[i].pin;
             st->watches[i].used = false;
+            if (wp < GPIO_MAX_PINS) {
+                dirty_pins[wp] = true;
+            }
+        }
+    }
+    for (size_t i = 0u; i < GPIO_MAX_PINS; i++) {
+        if (dirty_pins[i]) {
+            gpio_sync_pin_intr(st, (uint16_t)i);
         }
     }
 }

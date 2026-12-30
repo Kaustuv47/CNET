@@ -7,7 +7,7 @@ static const cnet_op s_wifi_ops[] = {
     {1u, "scan",       "",                                 "ssid:str,rssi:i8,chan:u8",       CNET_OPF_BLOCKING,                     wifi_ability_scan},
     {2u, "status",     "",                                 "connected:bool,ssid:str,ip:str", 0u,                                    wifi_ability_status},
     {3u, "rssi",       "",                                 "rssi:i8",                        0u,                                    wifi_ability_rssi},
-    {4u, "connect",    "ssid:str,password:str?,save:bool?", "",                              CNET_OPF_MUTATING | CNET_OPF_BLOCKING, wifi_ability_connect},
+    {4u, "connect",    "ssid:str,password:str?,save:bool?,wait_ms:u32?", "",                         CNET_OPF_MUTATING | CNET_OPF_BLOCKING, wifi_ability_connect},
     {5u, "disconnect", "forget:bool?",                     "",                               CNET_OPF_MUTATING | CNET_OPF_BLOCKING, wifi_ability_disconnect},
 };
 
@@ -16,7 +16,7 @@ static const cnet_evdef s_wifi_events[] = {
 };
 
 static const cnet_ability s_wifi_ability = {
-    "cnet.wifi", {1u, 1u, 0u, 0u}, "ESP32 Wi-Fi scan, connect/disconnect, status, and RSSI",
+    "cnet.wifi", {1u, 2u, 0u, 0u}, "ESP32 Wi-Fi scan, connect/disconnect, status, and RSSI",
     s_wifi_ops, 5u, s_wifi_events, 1u, NULL, 0u
 };
 
@@ -86,22 +86,7 @@ static uint16_t wrapped_max_chunk(void *conn)
 static const cnet_link_ops s_wrapped_ops = {
     sizeof(cnet_link_ops),
     "wifi-tcp",
-    {
-        .base_pref = 220u,
-        .standby_mode = CNET_STBY_HOT,
-        .cost_tier = 0u,
-        .flags = CNET_LINKF_RELIABLE_ORDERED,
-        .fault_domain = 1u,
-        .power_units = 3u,
-        .dial_delay_ms = 0u,
-        .max_frame_hint = 0u,
-        .reserved = 0u,
-        .resource_mask = CNET_RES_RF_2G4,
-        .bw_kbps = 10000u,
-        .probe_ms = 500u,
-        .dead_ms = 1500u,
-        .setup_ms = 3000u,
-    },
+    CNET_WIFI_LINK_CAPS,
     wrapped_open,
     wrapped_close,
     wrapped_connect,

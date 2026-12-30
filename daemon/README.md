@@ -20,7 +20,7 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
 - `../plugins/` — Platform plugins:
   - `../plugins/shared/` — Shared transport framing/protocol headers and helpers (`cnet_ble_proto.h`, `cnet_serial_proto.{c,h}`).
   - `../plugins/macos/` — Standalone macOS plugins split into `com/` (`wifi/`, `serial/`, `bluetooth/`) and `app/` (`fs/`, `gpio/`, `testfix/`).
-  - `../plugins/ESP32-D0WD-V3/` — Standalone ESP32-D0WD-V3 plugin ESP-IDF components split into `com/` (`cnet-plugin-wifi/`, `cnet-plugin-serial/`, `cnet-plugin-bluetooth/`) and `app/` (`cnet-plugin-gpio/`).
+  - `../plugins/ESP32-D0WD-V3/` — Standalone ESP32-D0WD-V3 plugin ESP-IDF components split into `com/` (`cnet-plugin-wifi/`, `cnet-plugin-serial/`, `cnet-plugin-bluetooth/`) and `app/` (`cnet-plugin-gpio/`, `cnet-plugin-fs/`).
 - `../application/` — End-user applications built on CNET:
   - `../application/terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
 - `../tools/` — Header/vector checker (`check_headers.sh`) and golden vector generator (`gen_vectors.py`).
@@ -155,6 +155,7 @@ idf.py build flash monitor
 Key `menuconfig` menus:
 - **CNET Backbone** (`daemon/ESP32-D0WD-V3/cnet-core`): `CNET_NODE_NAME`, `CNET_AUTH_MODE`, `CNET_PSK_HEX`, `CNET_EXPORT_PAIRED`, `CNET_TASK_STACK`, `CNET_TASK_PRIO`, `CNET_MAX_FRAME`.
 - **CNET Wi-Fi Plugin** (`plugins/ESP32-D0WD-V3/com/cnet-plugin-wifi`): `CNET_PLUGIN_WIFI`, `CNET_WIFI_SSID`, `CNET_WIFI_PASSWORD`, `CNET_WIFI_PORT`, `CNET_WIFI_STATIC_PEERS`.
-- **CNET Serial Plugin** (`plugins/ESP32-D0WD-V3/com/cnet-plugin-serial`): `CNET_PLUGIN_SERIAL`, `CNET_SERIAL_UART_NUM`, `CNET_SERIAL_TX_PIN`, `CNET_SERIAL_RX_PIN`, `CNET_SERIAL_BAUD` *(when using `UART0` for serial-only over USB, also disable console UART via `CONFIG_ESP_CONSOLE_NONE=y`)*.
+- **CNET Serial Plugin** (`plugins/ESP32-D0WD-V3/com/cnet-plugin-serial`): `CNET_PLUGIN_SERIAL`, `CNET_SERIAL_UART_NUM`, `CNET_SERIAL_TX_PIN`, `CNET_SERIAL_RX_PIN`, `CNET_SERIAL_BAUD`, `CNET_SERIAL_ROLE` *(when using `UART0` for serial-only over USB, also disable console UART via `CONFIG_ESP_CONSOLE_NONE=y`)*.
 - **CNET GPIO Plugin** (`plugins/ESP32-D0WD-V3/app/cnet-plugin-gpio`): `CNET_PLUGIN_GPIO`, `CNET_GPIO_ALLOWED_PINS`, `CNET_GPIO_DEFAULT_LEVEL`.
+- **CNET Filesystem Plugin** (`plugins/ESP32-D0WD-V3/app/cnet-plugin-fs`): `CNET_PLUGIN_FS`, `CNET_FS_PARTITION_LABEL`, `CNET_FS_MOUNT_PATH`, `CNET_FS_ROOT_NAME`, `CNET_FS_MAX_FILES` (mounts the `storage` SPIFFS partition from `partitions.csv`).
 - **CNET Bluetooth Plugin** (`plugins/ESP32-D0WD-V3/com/cnet-plugin-bluetooth`): `CNET_PLUGIN_BLUETOOTH`.

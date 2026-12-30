@@ -11,6 +11,24 @@
 #  define CNET_WIFI_MAX_CONN CNET_MAX_SESSIONS
 #endif
 
+#define CNET_WIFI_LINK_CAPS                 \
+    {                                       \
+        .base_pref = 220u,                  \
+        .standby_mode = CNET_STBY_HOT,      \
+        .cost_tier = 0u,                    \
+        .flags = CNET_LINKF_RELIABLE_ORDERED, \
+        .fault_domain = 1u,                 \
+        .power_units = 3u,                  \
+        .dial_delay_ms = 0u,                \
+        .max_frame_hint = 0u,               \
+        .reserved = 0u,                     \
+        .resource_mask = CNET_RES_RF_2G4,   \
+        .bw_kbps = 10000u,                  \
+        .probe_ms = 500u,                   \
+        .dead_ms = 1500u,                   \
+        .setup_ms = 3000u,                  \
+    }
+
 typedef struct wifi_tcp_state wifi_tcp_state;
 typedef struct wifi_mdns_state wifi_mdns_state;
 

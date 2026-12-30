@@ -27,10 +27,18 @@ void ble_store_config_init(void);
 
 #define TAG "cnet_ble"
 
-#define BLE_SRV_TX_CAP   2048u
-#define BLE_SRV_RX_CAP   2048u
-#define BLE_CLI_MAX_SVCS 12u
-#define BLE_CLI_MAX_CHRS 32u
+#define BLE_SRV_TX_CAP    2048u
+#define BLE_SRV_RX_CAP    2048u
+#define BLE_CLI_MAX_SVCS  12u
+#define BLE_CLI_MAX_CHRS  32u
+#define BLE_SCAN_MAX_RECS 8u
+
+typedef struct {
+    bool       used;
+    ble_addr_t addr;
+    int8_t     rssi;
+    char       name[33];
+} ble_scan_rec;
 
 typedef struct {
     uint16_t      start_handle;
@@ -59,11 +67,12 @@ static SemaphoreHandle_t s_cli_op_mtx = NULL;
 static SemaphoreHandle_t s_cli_done_sem = NULL;
 static TaskHandle_t      s_io_task = NULL;
 
-static bool    s_nimble_started = false;
-static bool    s_hs_synced = false;
-static bool    s_want_adv = false;
-static bool    s_stopping = false;
-static uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
+static bool          s_nimble_started = false;
+static bool          s_hs_synced = false;
+static bool          s_want_adv = false;
+static volatile bool s_stopping = false;
+static volatile bool s_io_running = false;
+static uint8_t       s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 
 /* ---- GATT Server (CNET transport link) state ---- */
 static uint8_t  s_srv_conn_token = 1u;
@@ -82,31 +91,30 @@ static size_t   s_srv_rx_head = 0u;
 static size_t   s_srv_rx_len = 0u;
 
 /* ---- GATT Client (cnet.bluetooth ability) state ---- */
-static bool        s_scan_active = false;
-static bool        s_scan_has_best = false;
-static int8_t      s_scan_best_rssi = -127;
-static ble_addr_t  s_scan_best_addr;
-static char        s_scan_best_name[64];
+static bool         s_scan_active = false;
+static ble_scan_rec s_scan_recs[BLE_SCAN_MAX_RECS];
 
-static bool        s_has_last_scan = false;
-static ble_addr_t  s_last_scan_addr;
+static bool         s_has_last_scan = false;
+static ble_addr_t   s_last_scan_addr;
 
-static uint16_t    s_cli_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-static bool        s_cli_connected = false;
-static bool        s_cli_connecting = false;
-static char        s_cli_addr_str[18] = "";
-static int         s_cli_wait_status = 0;
+static uint16_t     s_cli_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t     s_cli_owner_session = 0xFFFFu;
+static bool         s_cli_connected = false;
+static bool         s_cli_connecting = false;
+static char         s_cli_addr_str[18] = "";
+static int          s_cli_wait_status = 0;
 
-static cli_svc_rec s_cli_svcs[BLE_CLI_MAX_SVCS];
-static size_t      s_cli_n_svcs = 0u;
-static size_t      s_cli_disc_svc_idx = 0u;
-static cli_chr_rec s_cli_chrs[BLE_CLI_MAX_CHRS];
-static size_t      s_cli_n_chrs = 0u;
+static cli_svc_rec  s_cli_svcs[BLE_CLI_MAX_SVCS];
+static size_t       s_cli_n_svcs = 0u;
+static size_t       s_cli_disc_svc_idx = 0u;
+static cli_chr_rec  s_cli_chrs[BLE_CLI_MAX_CHRS];
+static size_t       s_cli_n_chrs = 0u;
 
-static uint8_t     s_cli_rw_buf[256];
-static size_t      s_cli_rw_len = 0u;
-static bool        s_cli_op_done = false;
-static int         s_cli_op_rc = 0;
+static uint8_t      s_cli_rw_buf[256];
+static size_t       s_cli_rw_len = 0u;
+static bool         s_cli_rw_truncated = false;
+static bool         s_cli_op_done = false;
+static int          s_cli_op_rc = 0;
 
 /* ---------------- small helpers ---------------- */
 
@@ -612,6 +620,7 @@ static void ble_io_task_fn(void *arg)
             (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
         }
     }
+    s_io_running = false;
     vTaskDelete(NULL);
 }
 
@@ -709,7 +718,10 @@ cnet_status ble_nimble_esp_start(cnet_ctx *ctx, const cnet_host *host, cnet_link
     ble_store_config_init();
 
     s_stopping = false;
+    s_io_running = true;
     if (xTaskCreate(ble_io_task_fn, "cnet_ble_io", 3584, NULL, 5, &s_io_task) != pdPASS) {
+        s_io_running = false;
+        s_io_task = NULL;
         return CNET_E_NOMEM;
     }
 
@@ -725,12 +737,30 @@ void ble_nimble_esp_stop(void)
     if (s_io_task) {
         xTaskNotifyGive(s_io_task);
     }
+    for (int i = 0; i < 50 && s_io_running; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    s_io_task = NULL;
     if (s_nimble_started) {
         (void)ble_gap_adv_stop();
         (void)nimble_port_stop();
         (void)nimble_port_deinit();
         s_nimble_started = false;
         s_hs_synced = false;
+    }
+}
+
+void ble_nimble_on_peer_lost(uint16_t session)
+{
+    ble_lock();
+    uint16_t ch = BLE_HS_CONN_HANDLE_NONE;
+    if (s_cli_connected && s_cli_owner_session == session) {
+        ch = s_cli_conn_handle;
+        s_cli_owner_session = 0xFFFFu;
+    }
+    ble_unlock();
+    if (ch != BLE_HS_CONN_HANDLE_NONE) {
+        (void)ble_gap_terminate(ch, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
 
@@ -839,7 +869,7 @@ static int ble_cli_scan_cb(struct ble_gap_event *event, void *arg)
     switch (event->type) {
     case BLE_GAP_EVENT_DISC: {
         struct ble_hs_adv_fields fields;
-        char name_buf[64] = "";
+        char name_buf[33] = "";
         if (ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data) == 0 &&
             fields.name && fields.name_len > 0u) {
             size_t cl = fields.name_len;
@@ -852,21 +882,51 @@ static int ble_cli_scan_cb(struct ble_gap_event *event, void *arg)
         int8_t rssi = event->disc.rssi;
         ble_lock();
         if (s_scan_active) {
-            bool take = !s_scan_has_best;
-            if (!take) {
-                bool curNamed = (s_scan_best_name[0] != '\0');
-                bool newNamed = (name_buf[0] != '\0');
-                if ((!curNamed && newNamed) || ((curNamed == newNamed) && rssi > s_scan_best_rssi)) {
-                    take = true;
+            size_t match_idx = BLE_SCAN_MAX_RECS;
+            size_t free_idx = BLE_SCAN_MAX_RECS;
+            size_t worst_idx = 0u;
+            for (size_t i = 0u; i < BLE_SCAN_MAX_RECS; i++) {
+                if (!s_scan_recs[i].used) {
+                    if (free_idx == BLE_SCAN_MAX_RECS) {
+                        free_idx = i;
+                    }
+                    continue;
+                }
+                if (memcmp(s_scan_recs[i].addr.val, event->disc.addr.val, 6u) == 0) {
+                    match_idx = i;
+                    break;
+                }
+                bool wi_named = (s_scan_recs[worst_idx].name[0] != '\0');
+                bool cur_named = (s_scan_recs[i].name[0] != '\0');
+                if ((wi_named && !cur_named) ||
+                    (wi_named == cur_named && s_scan_recs[i].rssi < s_scan_recs[worst_idx].rssi)) {
+                    worst_idx = i;
                 }
             }
-            if (take) {
-                s_scan_has_best = true;
-                s_scan_best_rssi = rssi;
-                s_scan_best_addr = event->disc.addr;
-                snprintf(s_scan_best_name, sizeof(s_scan_best_name), "%s", name_buf);
-                s_has_last_scan = true;
-                s_last_scan_addr = event->disc.addr;
+            if (match_idx < BLE_SCAN_MAX_RECS) {
+                ble_scan_rec *r = &s_scan_recs[match_idx];
+                if (rssi > r->rssi) {
+                    r->rssi = rssi;
+                }
+                if (r->name[0] == '\0' && name_buf[0] != '\0') {
+                    snprintf(r->name, sizeof(r->name), "%s", name_buf);
+                }
+                r->addr = event->disc.addr;
+            } else if (free_idx < BLE_SCAN_MAX_RECS) {
+                ble_scan_rec *r = &s_scan_recs[free_idx];
+                r->used = true;
+                r->addr = event->disc.addr;
+                r->rssi = rssi;
+                snprintf(r->name, sizeof(r->name), "%s", name_buf);
+            } else {
+                ble_scan_rec *w = &s_scan_recs[worst_idx];
+                bool w_named = (w->name[0] != '\0');
+                bool n_named = (name_buf[0] != '\0');
+                if ((!w_named && n_named) || (w_named == n_named && rssi > w->rssi)) {
+                    w->addr = event->disc.addr;
+                    w->rssi = rssi;
+                    snprintf(w->name, sizeof(w->name), "%s", name_buf);
+                }
             }
         }
         ble_unlock();
@@ -892,28 +952,29 @@ static int on_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *err
 
 static void start_next_svc_chr_disc(uint16_t conn_handle)
 {
+    uint16_t start_h = 0u;
+    uint16_t end_h = 0u;
     ble_lock();
     bool abort_disc = !s_cli_connected || (s_cli_conn_handle != conn_handle);
+    bool done_disc = (s_cli_disc_svc_idx >= s_cli_n_svcs);
+    if (!abort_disc && !done_disc) {
+        start_h = s_cli_svcs[s_cli_disc_svc_idx].start_handle;
+        end_h = s_cli_svcs[s_cli_disc_svc_idx].end_handle;
+    } else {
+        s_cli_wait_status = abort_disc ? BLE_HS_ENOTCONN : 0;
+    }
     ble_unlock();
-    if (abort_disc) {
-        s_cli_wait_status = BLE_HS_ENOTCONN;
+    if (abort_disc || done_disc) {
         if (s_cli_done_sem) {
             xSemaphoreGive(s_cli_done_sem);
         }
         return;
     }
-    if (s_cli_disc_svc_idx >= s_cli_n_svcs) {
-        s_cli_wait_status = 0;
-        if (s_cli_done_sem) {
-            xSemaphoreGive(s_cli_done_sem);
-        }
-        return;
-    }
-    cli_svc_rec *sv = &s_cli_svcs[s_cli_disc_svc_idx];
-    int rc = ble_gattc_disc_all_chrs(conn_handle, sv->start_handle, sv->end_handle,
-                                     on_disc_chr_cb, NULL);
+    int rc = ble_gattc_disc_all_chrs(conn_handle, start_h, end_h, on_disc_chr_cb, NULL);
     if (rc != 0) {
+        ble_lock();
         s_cli_wait_status = rc;
+        ble_unlock();
         if (s_cli_done_sem) {
             xSemaphoreGive(s_cli_done_sem);
         }
@@ -925,6 +986,7 @@ static int on_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *err
 {
     (void)arg;
     if (error->status == 0 && chr != NULL) {
+        ble_lock();
         if (s_cli_n_chrs < BLE_CLI_MAX_CHRS && s_cli_disc_svc_idx < s_cli_n_svcs) {
             cli_chr_rec *rec = &s_cli_chrs[s_cli_n_chrs++];
             ble_uuid_copy(&rec->svc_uuid, &s_cli_svcs[s_cli_disc_svc_idx].uuid.u);
@@ -932,9 +994,12 @@ static int on_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *err
             rec->val_handle = chr->val_handle;
             rec->props = chr->properties;
         }
+        ble_unlock();
         return 0;
     }
+    ble_lock();
     s_cli_disc_svc_idx++;
+    ble_unlock();
     start_next_svc_chr_disc(conn_handle);
     return 0;
 }
@@ -944,22 +1009,28 @@ static int on_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *err
 {
     (void)arg;
     if (error->status == 0 && service != NULL) {
+        ble_lock();
         if (s_cli_n_svcs < BLE_CLI_MAX_SVCS) {
             cli_svc_rec *sv = &s_cli_svcs[s_cli_n_svcs++];
             sv->start_handle = service->start_handle;
             sv->end_handle = service->end_handle;
             ble_uuid_copy(&sv->uuid, &service->uuid.u);
         }
+        ble_unlock();
         return 0;
     }
     if (error->status != BLE_HS_EDONE) {
+        ble_lock();
         s_cli_wait_status = error->status;
+        ble_unlock();
         if (s_cli_done_sem) {
             xSemaphoreGive(s_cli_done_sem);
         }
         return 0;
     }
+    ble_lock();
     s_cli_disc_svc_idx = 0u;
+    ble_unlock();
     start_next_svc_chr_disc(conn_handle);
     return 0;
 }
@@ -1010,6 +1081,7 @@ static int ble_cli_gap_event(struct ble_gap_event *event, void *arg)
             s_cli_connected = false;
             s_cli_connecting = false;
             s_cli_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            s_cli_owner_session = 0xFFFFu;
             s_cli_n_svcs = 0u;
             s_cli_n_chrs = 0u;
             snprintf(prev_addr, sizeof(prev_addr), "%s", s_cli_addr_str);
@@ -1040,15 +1112,18 @@ static int on_gatt_read_cb(uint16_t conn_handle, const struct ble_gatt_error *er
     (void)arg;
     s_cli_op_rc = error->status;
     s_cli_rw_len = 0u;
+    s_cli_rw_truncated = false;
     if (error->status == 0 && attr && attr->om) {
         uint16_t len = OS_MBUF_PKTLEN(attr->om);
         if (len > sizeof(s_cli_rw_buf)) {
-            len = sizeof(s_cli_rw_buf);
+            s_cli_rw_truncated = true;
+            s_cli_rw_len = 0u;
+        } else {
+            if (len > 0u) {
+                (void)ble_hs_mbuf_to_flat(attr->om, s_cli_rw_buf, len, NULL);
+            }
+            s_cli_rw_len = len;
         }
-        if (len > 0u) {
-            (void)ble_hs_mbuf_to_flat(attr->om, s_cli_rw_buf, len, NULL);
-        }
-        s_cli_rw_len = len;
     }
     s_cli_op_done = true;
     if (s_cli_done_sem) {
@@ -1118,9 +1193,7 @@ cnet_status ble_ability_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
     (void)xSemaphoreTake(s_cli_done_sem, 0);
     ble_lock();
     s_scan_active = true;
-    s_scan_has_best = false;
-    s_scan_best_rssi = -127;
-    s_scan_best_name[0] = '\0';
+    memset(s_scan_recs, 0, sizeof(s_scan_recs));
     ble_unlock();
 
     struct ble_gap_disc_params dp;
@@ -1142,27 +1215,61 @@ cnet_status ble_ability_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
     (void)xSemaphoreTake(s_cli_done_sem, pdMS_TO_TICKS(dur_ms + 500u));
     (void)ble_gap_disc_cancel();
 
+    ble_scan_rec recs[BLE_SCAN_MAX_RECS];
+    size_t n_recs = 0u;
     ble_lock();
     s_scan_active = false;
-    bool got = s_scan_has_best;
-    ble_addr_t baddr = s_scan_best_addr;
-    int8_t brssi = s_scan_best_rssi;
-    char bname[64];
-    snprintf(bname, sizeof(bname), "%s", s_scan_best_name);
+    for (size_t i = 0u; i < BLE_SCAN_MAX_RECS; i++) {
+        if (s_scan_recs[i].used) {
+            recs[n_recs++] = s_scan_recs[i];
+        }
+    }
     ble_unlock();
 
     xSemaphoreGive(s_cli_op_mtx);
 
-    if (!got) {
+    if (n_recs == 0u) {
         return CNET_E_NOENT;
     }
-    char addr_str[18];
-    fmt_ble_addr(&baddr, addr_str, sizeof(addr_str));
-    if (cnet_reply_str(reply, addr_str, strlen(addr_str)) != CNET_OK ||
-        cnet_reply_i32(reply, (int32_t)brssi) != CNET_OK ||
-        cnet_reply_str(reply, bname, strlen(bname)) != CNET_OK ||
-        cnet_reply_u8(reply, baddr.type) != CNET_OK) {
-        return CNET_E_OVERFLOW;
+
+    /* Named first, then strongest RSSI first. */
+    for (size_t i = 0u; i + 1u < n_recs; i++) {
+        for (size_t j = i + 1u; j < n_recs; j++) {
+            bool ni = (recs[i].name[0] != '\0');
+            bool nj = (recs[j].name[0] != '\0');
+            if ((!ni && nj) || (ni == nj && recs[j].rssi > recs[i].rssi)) {
+                ble_scan_rec tmp = recs[i];
+                recs[i] = recs[j];
+                recs[j] = tmp;
+            }
+        }
+    }
+
+    ble_lock();
+    s_has_last_scan = true;
+    s_last_scan_addr = recs[0].addr;
+    ble_unlock();
+
+    size_t budget = cnet_reply_space(reply);
+    size_t used = 0u;
+    size_t emitted = 0u;
+    for (size_t i = 0u; i < n_recs; i++) {
+        char addr_str[18];
+        fmt_ble_addr(&recs[i].addr, addr_str, sizeof(addr_str));
+        size_t alen = strlen(addr_str);
+        size_t nlen = strlen(recs[i].name);
+        size_t need = (alen + 1u) + 2u + (nlen + ((nlen < 24u) ? 1u : 2u)) + 1u;
+        if (emitted > 0u && used + need > budget) {
+            break;
+        }
+        if (cnet_reply_str(reply, addr_str, alen) != CNET_OK ||
+            cnet_reply_i32(reply, (int32_t)recs[i].rssi) != CNET_OK ||
+            cnet_reply_str(reply, recs[i].name, nlen) != CNET_OK ||
+            cnet_reply_u8(reply, recs[i].addr.type) != CNET_OK) {
+            return (emitted > 0u) ? CNET_OK : CNET_E_OVERFLOW;
+        }
+        used += need;
+        emitted++;
     }
     return CNET_OK;
 }
@@ -1219,10 +1326,22 @@ cnet_status ble_ability_connect(cnet_ctx *ctx, void *user, const cnet_call *call
     ble_lock();
     if (atype != 0xFFu) {
         target.type = atype;
-    } else if (s_has_last_scan && memcmp(s_last_scan_addr.val, target.val, 6u) == 0) {
-        target.type = s_last_scan_addr.type;
     } else {
-        target.type = BLE_ADDR_PUBLIC;
+        bool found = false;
+        for (size_t i = 0u; i < BLE_SCAN_MAX_RECS; i++) {
+            if (s_scan_recs[i].used && memcmp(s_scan_recs[i].addr.val, target.val, 6u) == 0) {
+                target.type = s_scan_recs[i].addr.type;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            if (s_has_last_scan && memcmp(s_last_scan_addr.val, target.val, 6u) == 0) {
+                target.type = s_last_scan_addr.type;
+            } else {
+                target.type = BLE_ADDR_PUBLIC;
+            }
+        }
     }
     ble_unlock();
 
@@ -1302,6 +1421,9 @@ cnet_status ble_ability_connect(cnet_ctx *ctx, void *user, const cnet_call *call
         }
         return (wstatus == BLE_HS_ETIMEOUT) ? CNET_E_TIMEOUT : CNET_E_IO;
     }
+    ble_lock();
+    s_cli_owner_session = call ? call->session : 0xFFFFu;
+    ble_unlock();
     emit_cli_state_event(true, conn_addr);
     return CNET_OK;
 }
@@ -1409,6 +1531,7 @@ cnet_status ble_ability_gatt_read(cnet_ctx *ctx, void *user, const cnet_call *ca
     }
 
     int op_rc = s_cli_op_rc;
+    bool trunc = s_cli_rw_truncated;
     uint8_t out[256];
     size_t olen = s_cli_rw_len;
     if (olen > 0u) {
@@ -1418,6 +1541,9 @@ cnet_status ble_ability_gatt_read(cnet_ctx *ctx, void *user, const cnet_call *ca
 
     if (op_rc != 0) {
         return CNET_E_IO;
+    }
+    if (trunc) {
+        return CNET_E_OVERFLOW;
     }
     return cnet_reply_bytes(reply, out, olen);
 }

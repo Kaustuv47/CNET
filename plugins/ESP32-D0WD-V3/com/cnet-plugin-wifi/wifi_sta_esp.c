@@ -411,6 +411,9 @@ cnet_status wifi_sta_esp_connect_saved(uint32_t timeout_ms)
     return sta_begin_connect(ssid, strlen(ssid), pass, strlen(pass), false, timeout_ms);
 }
 
+#define WIFI_SCAN_MAX_RECS 10u
+static wifi_ap_record_t s_wifi_scan_recs[WIFI_SCAN_MAX_RECS];
+
 cnet_status wifi_ability_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
                               cnet_args *args, cnet_reply *reply)
 {
@@ -446,14 +449,14 @@ cnet_status wifi_ability_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
     }
 
     uint16_t ap_num = 0u;
-    wifi_ap_record_t recs[1];
-    uint16_t want = 1u;
-    bool got_ap = false;
+    uint16_t got_cnt = WIFI_SCAN_MAX_RECS;
     if (rc == ESP_OK) {
         (void)esp_wifi_scan_get_ap_num(&ap_num);
-        if (ap_num > 0u && esp_wifi_scan_get_ap_records(&want, recs) == ESP_OK && want > 0u) {
-            got_ap = true;
+        if (ap_num > 0u && esp_wifi_scan_get_ap_records(&got_cnt, s_wifi_scan_recs) != ESP_OK) {
+            got_cnt = 0u;
         }
+    } else {
+        got_cnt = 0u;
     }
 
     if (paused_connect) {
@@ -471,13 +474,38 @@ cnet_status wifi_ability_scan(cnet_ctx *ctx, void *user, const cnet_call *call,
     if (ap_num == 0u) {
         return CNET_E_NOENT;
     }
-    if (!got_ap) {
+    if (got_cnt == 0u) {
         return CNET_E_IO;
     }
-    if (cnet_reply_str(reply, (const char *)recs[0].ssid, strlen((const char *)recs[0].ssid)) != CNET_OK ||
-        cnet_reply_i32(reply, (int32_t)recs[0].rssi) != CNET_OK ||
-        cnet_reply_u8(reply, recs[0].primary) != CNET_OK) {
-        return CNET_E_OVERFLOW;
+
+    /* Sort strongest RSSI first so single-record callers still see the best AP first. */
+    for (uint16_t i = 0u; i + 1u < got_cnt; i++) {
+        for (uint16_t j = (uint16_t)(i + 1u); j < got_cnt; j++) {
+            if (s_wifi_scan_recs[j].rssi > s_wifi_scan_recs[i].rssi) {
+                wifi_ap_record_t tmp = s_wifi_scan_recs[i];
+                s_wifi_scan_recs[i] = s_wifi_scan_recs[j];
+                s_wifi_scan_recs[j] = tmp;
+            }
+        }
+    }
+
+    size_t budget = cnet_reply_space(reply);
+    size_t used = 0u;
+    uint16_t emitted = 0u;
+    for (uint16_t i = 0u; i < got_cnt; i++) {
+        const char *ssid = (const char *)s_wifi_scan_recs[i].ssid;
+        size_t slen = strnlen(ssid, 32u);
+        size_t need = slen + ((slen < 24u) ? 1u : 2u) + 2u + 2u;
+        if (emitted > 0u && used + need > budget) {
+            break;
+        }
+        if (cnet_reply_str(reply, ssid, slen) != CNET_OK ||
+            cnet_reply_i32(reply, (int32_t)s_wifi_scan_recs[i].rssi) != CNET_OK ||
+            cnet_reply_u8(reply, s_wifi_scan_recs[i].primary) != CNET_OK) {
+            return (emitted > 0u) ? CNET_OK : CNET_E_OVERFLOW;
+        }
+        used += need;
+        emitted++;
     }
     return CNET_OK;
 }
@@ -545,7 +573,15 @@ cnet_status wifi_ability_connect(cnet_ctx *ctx, void *user, const cnet_call *cal
         return CNET_E_ARGS;
     }
 
-    return sta_begin_connect(ssid, ssid_len, pass, pass_len, save, 0u);
+    uint32_t wait_ms = 0u;
+    if (cnet_arg_u32_opt(args, &wait_ms) != CNET_OK) {
+        return CNET_E_ARGS;
+    }
+    if (wait_ms > 0u && call && call->op_timeout_ms > 500u && wait_ms > call->op_timeout_ms - 300u) {
+        wait_ms = call->op_timeout_ms - 300u;
+    }
+
+    return sta_begin_connect(ssid, ssid_len, pass, pass_len, save, wait_ms);
 }
 
 cnet_status wifi_ability_disconnect(cnet_ctx *ctx, void *user, const cnet_call *call,

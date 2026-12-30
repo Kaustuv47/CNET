@@ -9,6 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MDNS_MAX_PEERS 8u
+
+typedef struct mdns_peer_rec {
+    bool      used;
+    uint32_t  last_gen;
+    cnet_addr addr;
+} mdns_peer_rec;
+
 struct wifi_mdns_state {
     cnet_ctx        *ctx;
     const cnet_host *host;
@@ -18,6 +26,9 @@ struct wifi_mdns_state {
     bool             has_self_id;
     TaskHandle_t     task;
     volatile bool    stopping;
+    volatile bool    exited;
+    uint32_t         scan_gen;
+    mdns_peer_rec    peers[MDNS_MAX_PEERS];
 };
 
 static wifi_mdns_state s_esp_mdns;
@@ -52,13 +63,39 @@ static bool parse_hex_id(const char *s, size_t n, uint8_t out[CNET_NODE_ID_LEN])
     return true;
 }
 
+static void mdns_track_peer(wifi_mdns_state *ms, const cnet_addr *a)
+{
+    size_t free_idx = MDNS_MAX_PEERS;
+    for (size_t i = 0u; i < MDNS_MAX_PEERS; i++) {
+        if (!ms->peers[i].used) {
+            if (free_idx == MDNS_MAX_PEERS) {
+                free_idx = i;
+            }
+            continue;
+        }
+        bool same = (ms->peers[i].addr.len == a->len &&
+                     memcmp(ms->peers[i].addr.bytes, a->bytes, a->len) == 0);
+        if (same) {
+            ms->peers[i].last_gen = ms->scan_gen;
+            ms->peers[i].addr = *a;
+            return;
+        }
+    }
+    if (free_idx < MDNS_MAX_PEERS) {
+        ms->peers[free_idx].used = true;
+        ms->peers[free_idx].last_gen = ms->scan_gen;
+        ms->peers[free_idx].addr = *a;
+    }
+}
+
 static void mdns_browse_task(void *arg)
 {
     wifi_mdns_state *ms = (wifi_mdns_state *)arg;
     while (!ms->stopping) {
         mdns_result_t *results = NULL;
         esp_err_t err = mdns_query_ptr("_cnet", "_tcp", 2000, 8, &results);
-        if (err == ESP_OK && results) {
+        if (err == ESP_OK) {
+            ms->scan_gen++;
             for (mdns_result_t *r = results; r != NULL && !ms->stopping; r = r->next) {
                 if (r->port == 0u) {
                     continue;
@@ -109,12 +146,27 @@ static void mdns_browse_task(void *arg)
                     continue;
                 }
                 memcpy(a.bytes, &ip4_addr, 4u);
+                mdns_track_peer(ms, &a);
                 ms->host->link_peer_found(ms->link, &a);
             }
-            mdns_query_results_free(results);
+            if (results) {
+                mdns_query_results_free(results);
+            }
+            for (size_t i = 0u; i < MDNS_MAX_PEERS && !ms->stopping; i++) {
+                if (ms->peers[i].used && (uint32_t)(ms->scan_gen - ms->peers[i].last_gen) >= 2u) {
+                    cnet_addr lost = ms->peers[i].addr;
+                    ms->peers[i].used = false;
+                    if (ms->host->link_peer_lost) {
+                        ms->host->link_peer_lost(ms->link, &lost);
+                    }
+                }
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        for (int i = 0; i < 30 && !ms->stopping; i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
     }
+    ms->exited = true;
     vTaskDelete(NULL);
 }
 
@@ -147,19 +199,30 @@ cnet_status wifi_mdns_start(cnet_ctx *ctx, const cnet_host *host, cnet_link *lin
         host->log(1 /* WARN */, "link", "mdns_init failed");
         return CNET_OK;
     }
-    (void)mdns_hostname_set(name);
-    (void)mdns_instance_name_set(name);
+    if (mdns_hostname_set(name) != ESP_OK) {
+        host->log(1 /* WARN */, "link", "mdns_hostname_set failed");
+    }
+    if (mdns_instance_name_set(name) != ESP_OK) {
+        host->log(1 /* WARN */, "link", "mdns_instance_name_set failed");
+    }
 
+    const char *prof = host->cfg_get(ctx, "node.profile");
+    const char *p_val = (prof && strcmp(prof, "1") == 0) ? "1" : "0";
     mdns_txt_item_t txt[4] = {
         {"v", "1"},
         {"id", id_buf},
-        {"p", "0"},
+        {"p", (char *)p_val},
         {"n", (char *)name}
     };
-    (void)mdns_service_add(name, "_cnet", "_tcp", port, txt, 4u);
+    if (mdns_service_add(name, "_cnet", "_tcp", port, txt, 4u) != ESP_OK) {
+        host->log(1 /* WARN */, "link", "mdns_service_add failed");
+    }
 
     if (xTaskCreate(mdns_browse_task, "cnet_mdns", 4096, ms, 4, &ms->task) == pdPASS) {
         *out = ms;
+    } else {
+        ms->exited = true;
+        host->log(1 /* WARN */, "link", "cnet_mdns task create failed");
     }
     return CNET_OK;
 }
@@ -170,6 +233,8 @@ void wifi_mdns_stop(wifi_mdns_state *ms)
         return;
     }
     ms->stopping = true;
-    vTaskDelay(pdMS_TO_TICKS(50));
+    for (int i = 0; i < 35 && !ms->exited; i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     mdns_free();
 }

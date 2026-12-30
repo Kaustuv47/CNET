@@ -14,6 +14,7 @@ extern "C" {
 cnet_status ble_nimble_esp_start(cnet_ctx *ctx, const cnet_host *host, cnet_link *link,
                                  cnet_abil_h *abil);
 void        ble_nimble_esp_stop(void);
+void        ble_nimble_on_peer_lost(uint16_t session);
 
 cnet_status ble_nimble_link_open(cnet_link *l, void *user);
 void        ble_nimble_link_close(cnet_link *l, void *user);

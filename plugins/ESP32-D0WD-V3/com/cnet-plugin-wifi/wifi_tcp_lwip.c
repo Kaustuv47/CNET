@@ -402,7 +402,7 @@ static void *wifi_io_thread(void *arg)
         }
 
         uint32_t now_ms = st->host->now_ms();
-        int timeout_ms = 20;
+        int timeout_ms = 10;
         size_t base = nfds;
         size_t n_conn_pfds = 0u;
 
@@ -445,6 +445,7 @@ static void *wifi_io_thread(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
         }
         if (prc < 0 && errno != EINTR) {
+            st->host->log(0 /* ERR */, "link", "wifi poll failed errno=%d (%s)", errno, strerror(errno));
             break;
         }
 
@@ -788,22 +789,7 @@ static uint16_t tcp_op_max_chunk(void *conn)
 static const cnet_link_ops s_wifi_tcp_ops = {
     sizeof(cnet_link_ops),
     "wifi-tcp",
-    {
-        .base_pref = 220u,
-        .standby_mode = CNET_STBY_HOT,
-        .cost_tier = 0u,
-        .flags = CNET_LINKF_RELIABLE_ORDERED,
-        .fault_domain = 1u,
-        .power_units = 3u,
-        .dial_delay_ms = 0u,
-        .max_frame_hint = 0u,
-        .reserved = 0u,
-        .resource_mask = CNET_RES_RF_2G4,
-        .bw_kbps = 10000u,
-        .probe_ms = 500u,
-        .dead_ms = 1500u,
-        .setup_ms = 3000u,
-    },
+    CNET_WIFI_LINK_CAPS,
     tcp_op_open,
     tcp_op_close,
     tcp_op_connect,

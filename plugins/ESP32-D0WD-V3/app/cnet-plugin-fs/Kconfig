@@ -1,0 +1,33 @@
+menu "CNET Filesystem Plugin"
+
+config CNET_PLUGIN_FS
+    bool "Enable SPIFFS filesystem ability plugin (cnet.fs)"
+    default n
+    help
+        Mounts a SPIFFS partition and exports the standard cnet.fs ability
+        (list, stat, read, write, append, remove; mkdir returns UNSUPPORTED
+        because SPIFFS is a flat filesystem). Requires a 'storage' partition
+        of subtype 'spiffs' in the partition table.
+
+config CNET_FS_PARTITION_LABEL
+    string "SPIFFS partition label"
+    depends on CNET_PLUGIN_FS
+    default "storage"
+
+config CNET_FS_MOUNT_PATH
+    string "VFS mount path"
+    depends on CNET_PLUGIN_FS
+    default "/spiffs"
+
+config CNET_FS_ROOT_NAME
+    string "Exposed cnet.fs instance name"
+    depends on CNET_PLUGIN_FS
+    default "flash"
+
+config CNET_FS_MAX_FILES
+    int "Maximum simultaneously open SPIFFS files"
+    depends on CNET_PLUGIN_FS
+    range 1 8
+    default 3
+
+endmenu
