@@ -971,6 +971,8 @@ cnet_status cnet_sess_open(cnet_core *c, cnet_link *link, void *conn, bool initi
             cd = cnet_cand_find_for_conn(c, link, remote);
             if (cd) {
                 cd->auto_dial = false;
+                /* Connections discovered only by accepting/opening a socket are not static config. */
+                cd->pinned = false;
             }
         }
     }

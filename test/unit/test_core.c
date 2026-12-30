@@ -342,6 +342,97 @@ static void test_known_pinned_survives_mdns_and_lost(void)
     cnet_core_deinit(&core);
 }
 
+static void test_inbound_ephemeral_cands_never_wedge_table(void)
+{
+    static const cnet_plugin p_bk = {CNET_ABI_VERSION, sizeof(cnet_plugin), CNET_PLUGIN_KIND_COM, "bk", "1.0", bk_init, NULL, NULL, NULL};
+    const cnet_plugin *tbl[] = {&p_bk, NULL};
+
+    cnet_core core;
+    cnet_config cfg = {0};
+    cfg.auth_mode = CNET_AUTH_NONE;
+    cfg.static_com_plugins = tbl;
+    memset(cfg.node_id, 0x50, CNET_NODE_ID_LEN);
+
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_init(&core, &cfg));
+    TEST_ASSERT_EQUAL_INT(CNET_OK, cnet_core_start(&core));
+
+    s_connect_count = 0;
+
+    /* One real static pinned peer should survive heavy inbound ephemeral churn. */
+    cnet_addr static_peer = {0};
+    static_peer.kind = 1;
+    static_peer.len = 6;
+    static_peer.bytes[0] = 192;
+    static_peer.bytes[1] = 168;
+    static_peer.bytes[2] = 1;
+    static_peer.bytes[3] = 99;
+    static_peer.bytes[4] = 0x1c;
+    static_peer.bytes[5] = 0xfc;
+    static_peer.has_node_id = false;
+    core.host_com.link_peer_found(&core.links[0], &static_peer);
+    (void)cnet_core_step(&core, 0u);
+    int base_dials = s_connect_count;
+
+    /* Simulate CNET_MAX_CANDS + 10 completed inbound TCP sockets on distinct ephemeral ports. */
+    for (size_t i = 0u; i < (size_t)CNET_MAX_CANDS + 10u; i++) {
+        cnet_addr eph = {0};
+        eph.kind = 1;
+        eph.len = 6;
+        eph.bytes[0] = 192;
+        eph.bytes[1] = 168;
+        eph.bytes[2] = 1;
+        eph.bytes[3] = 5;
+        uint16_t port = (uint16_t)(50000u + i);
+        eph.bytes[4] = (uint8_t)(port >> 8);
+        eph.bytes[5] = (uint8_t)(port & 0xFFu);
+        eph.has_node_id = false;
+
+        void *conn = (void *)(uintptr_t)(i + 1u);
+        TEST_ASSERT_EQUAL_INT(CNET_OK, core.host_com.link_conn_up(&core.links[0], conn, false, &eph));
+        (void)cnet_core_step(&core, 0u);
+
+        cnet_route_cand *cd = cnet_cand_find_for_conn(&core, &core.links[0], &eph);
+        TEST_ASSERT_NOT_NULL(cd);
+        TEST_ASSERT_FALSE(cd->pinned);
+        TEST_ASSERT_FALSE(cd->auto_dial);
+        cd->proven = true; /* emulate completed handshake */
+
+        core.host_com.link_conn_down(&core.links[0], conn, CNET_E_PEERLOST);
+        (void)cnet_core_step(&core, 0u);
+        cnet_pal_sim_advance(10u);
+    }
+
+    /* Static pinned peer must still be present and pinned. */
+    cnet_route_cand *sp = cnet_cand_find_for_conn(&core, &core.links[0], &static_peer);
+    TEST_ASSERT_NOT_NULL(sp);
+    TEST_ASSERT_TRUE(sp->pinned);
+
+    /* A brand-new mDNS peer (node_id > ours) must still allocate and trigger outbound dial. */
+    cnet_addr mdns_peer = {0};
+    mdns_peer.kind = 1;
+    mdns_peer.len = 6;
+    mdns_peer.bytes[0] = 192;
+    mdns_peer.bytes[1] = 168;
+    mdns_peer.bytes[2] = 1;
+    mdns_peer.bytes[3] = 5;
+    mdns_peer.bytes[4] = 0xfc;
+    mdns_peer.bytes[5] = 0x99;
+    mdns_peer.has_node_id = true;
+    memset(mdns_peer.node_id, 0x90, CNET_NODE_ID_LEN);
+
+    int before_mdns = s_connect_count;
+    core.host_com.link_peer_found(&core.links[0], &mdns_peer);
+    for (int step = 0; step < 20 && s_connect_count == before_mdns; step++) {
+        cnet_pal_sim_advance(50u);
+        (void)cnet_core_step(&core, 0u);
+    }
+    TEST_ASSERT_NOT_NULL(cnet_cand_find_for_conn(&core, &core.links[0], &mdns_peer));
+    TEST_ASSERT_TRUE(base_dials >= 0);
+    TEST_ASSERT_TRUE(s_connect_count > before_mdns);
+
+    cnet_core_deinit(&core);
+}
+
 /* ---- ABI v6 com/app isolation tests ---- */
 static int s_wrong_kind_init_calls = 0;
 static int s_com_order_ok = 0;
@@ -480,6 +571,7 @@ int main(void)
     RUN_TEST(test_queue_full_and_pool_accounting);
     RUN_TEST(test_known_backoff_and_tiebreak);
     RUN_TEST(test_known_pinned_survives_mdns_and_lost);
+    RUN_TEST(test_inbound_ephemeral_cands_never_wedge_table);
     RUN_TEST(test_com_app_isolation_and_policies);
     return UNITY_END();
 }

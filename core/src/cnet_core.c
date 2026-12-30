@@ -555,20 +555,30 @@ static cnet_route_cand *cand_alloc_slot(cnet_core *c, bool is_pinned)
             return &c->cands[i];
         }
     }
-    /* Full: evict oldest unproven unused entry */
-    int oldest = -1;
-    for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
-        const cnet_route_cand *cd = &c->cands[i];
-        if (cd->used && !cd->proven && !cd->pinned && cd->path_idx < 0 && !cd->dialing) {
+    /* Full: evict oldest idle unproven entry, then oldest idle non-dialable inbound entry,
+     * then oldest idle unpinned discovered entry so ephemeral sockets can never wedge discovery. */
+    for (int pass = 0; pass < 3; pass++) {
+        int oldest = -1;
+        for (size_t i = 0u; i < CNET_MAX_CANDS; i++) {
+            const cnet_route_cand *cd = &c->cands[i];
+            if (!cd->used || cd->pinned || cd->path_idx >= 0 || cd->dialing) {
+                continue;
+            }
+            if (pass == 0 && cd->proven) {
+                continue;
+            }
+            if (pass == 1 && cd->auto_dial) {
+                continue;
+            }
             if (oldest < 0 || (int32_t)(cd->last_seen_ms - c->cands[oldest].last_seen_ms) < 0) {
                 oldest = (int)i;
             }
         }
-    }
-    if (oldest >= 0) {
-        memset(&c->cands[oldest], 0, sizeof(c->cands[oldest]));
-        c->cands[oldest].path_idx = -1;
-        return &c->cands[oldest];
+        if (oldest >= 0) {
+            memset(&c->cands[oldest], 0, sizeof(c->cands[oldest]));
+            c->cands[oldest].path_idx = -1;
+            return &c->cands[oldest];
+        }
     }
     return NULL;
 }
