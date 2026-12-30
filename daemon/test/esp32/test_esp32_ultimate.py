@@ -740,7 +740,7 @@ def run_negative_auth_suite(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="CNET ESP32 Ultimate Live Hardware Test Suite")
-    ap.add_argument("--build", type=Path, default=REPO_ROOT / "build/macos")
+    ap.add_argument("--build", type=Path, default=REPO_ROOT.parent / "build/macos")
     ap.add_argument("--peer", default="esp32-d9c4")
     ap.add_argument("--pin", type=int, default=2, help="GPIO pin for LED toggle (default: 2, onboard blue LED)")
     ap.add_argument("--watch-pin", type=int, default=4, help="Floating GPIO pin for edge watch test (default: 4)")

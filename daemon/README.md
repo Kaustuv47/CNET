@@ -22,8 +22,8 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
   - `devices/esp32/backend/` — FreeRTOS ESP-IDF PAL (`pal/pal_esp_idf.c`) and `cnet-core` ESP-IDF component (`cnet-core/`).
   - `devices/esp32/plugins/` — Standalone ESP32 plugin ESP-IDF components split into `com/` (`cnet-plugin-wifi/`, `cnet-plugin-serial/`, `cnet-plugin-bluetooth/`) and `app/` (`cnet-plugin-gpio/`).
   - `devices/esp32/examples/cnet_node/` — Complete ESP-IDF firmware example.
-- `application/` — End-user applications built on CNET:
-  - `application/terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
+- `../application/` — End-user applications built on CNET (monorepo sibling of `daemon/`):
+  - `../application/terminal/` — Interactive controller terminal (`cnet_terminal`) shared across devices (`term_backend.c` + `main.c`) for discovering peers, inspecting abilities/live values, and invoking operations.
 - `tools/` — Header/vector checker (`check_headers.sh`) and golden vector generator (`gen_vectors.py`).
 - `test/` — Unity unit suites, two-core simulation tests (`test/sim/test_safety.c`), golden wire vectors (`test/golden/vectors.txt`), integration demo (`test/integration/demo_gpio.sh`), and libFuzzer targets.
 
@@ -33,31 +33,31 @@ CNET is a capability-oriented distributed device backbone written in strict C11 
 
 ### 1. Check Header Portability & Golden Vectors
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer sh tools/check_headers.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer sh daemon/tools/check_headers.sh
 ```
 
 ### 2. Build & Test Both Profiles (`FULL` and `LITE` with ASan + UBSan)
 ```sh
-cmake -S . -B build/wp04_full -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
+cmake -S daemon -B build/wp04_full -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp04_full
 ctest --test-dir build/wp04_full --output-on-failure
 
-cmake -S . -B build/wp04_lite -G Ninja -DCNET_PROFILE=LITE -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
+cmake -S daemon -B build/wp04_lite -G Ninja -DCNET_PROFILE=LITE -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp04_lite
 ctest --test-dir build/wp04_lite --output-on-failure
 ```
-*(Or run `sh scripts/ci.sh` to execute header checks and both CI profiles sequentially.)*
+*(Or run `sh daemon/scripts/ci.sh` to execute header checks and both CI profiles sequentially.)*
 
 ### 3. ThreadSanitizer (TSan) Verification
 ```sh
-cmake -S . -B build/wp08_tsan -G Ninja -DCNET_PROFILE=FULL -DCNET_TSAN=ON -DCNET_BUILD_TESTS=ON
+cmake -S daemon -B build/wp08_tsan -G Ninja -DCNET_PROFILE=FULL -DCNET_TSAN=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp08_tsan
 ctest --test-dir build/wp08_tsan -R "pool|pal|host_threads|wifi" --output-on-failure
 ```
 
 ### 4. Fuzzing (`clang` with libFuzzer)
 ```sh
-cmake -S . -B build/fuzz -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang_fuzz.cmake -DCNET_PROFILE=FULL -DCNET_BUILD_FUZZ=ON
+cmake -S daemon -B build/fuzz -G Ninja -DCMAKE_TOOLCHAIN_FILE=daemon/cmake/toolchains/clang_fuzz.cmake -DCNET_PROFILE=FULL -DCNET_BUILD_FUZZ=ON
 cmake --build build/fuzz
 ./build/fuzz/fuzz_cbor -max_total_time=10
 ./build/fuzz/fuzz_frame_rx -max_total_time=10
@@ -133,21 +133,21 @@ CLI commands:
 
 Run a self-contained local two-daemon integration demo (GPIO + read-only FS export):
 ```sh
-sh test/integration/demo_gpio.sh --build-dir build/wp04_full --local
+sh daemon/test/integration/demo_gpio.sh --build-dir build/wp04_full --local
 ```
 
 Or target a discovered peer connected to a running `cnetd`:
 ```sh
-sh test/integration/demo_gpio.sh --build-dir build/wp04_full esp32-a1b2 2
+sh daemon/test/integration/demo_gpio.sh --build-dir build/wp04_full esp32-a1b2 2
 ```
 
 ---
 
-## ESP32 Firmware (`devices/esp32/examples/cnet_node`)
+## ESP32 Firmware (`daemon/devices/esp32/examples/cnet_node`)
 
 With ESP-IDF (`idf.py`) sourced in your environment:
 ```sh
-cd devices/esp32/examples/cnet_node
+cd daemon/devices/esp32/examples/cnet_node
 idf.py set-target esp32
 idf.py menuconfig   # Configure Wi-Fi SSID/password, CNET PSK, GPIO allowed pins, task settings
 idf.py build flash monitor

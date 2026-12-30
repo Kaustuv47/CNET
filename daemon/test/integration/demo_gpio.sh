@@ -7,7 +7,7 @@ set -eu
 #   sh test/integration/demo_gpio.sh [--build-dir DIR] <peer-name> [pin]
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-BUILD_DIR="${REPO_ROOT}/build/wp04_full"
+BUILD_DIR="${REPO_ROOT}/../build/wp04_full"
 MODE="auto"
 PEER=""
 PIN="2"

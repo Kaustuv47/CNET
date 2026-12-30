@@ -316,8 +316,8 @@ if(CNET_PROFILE STREQUAL "FULL")
         )
     endif()
 
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/application/terminal/CMakeLists.txt")
-        add_subdirectory(application/terminal)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../application/terminal/CMakeLists.txt")
+        add_subdirectory(../application/terminal "${CMAKE_BINARY_DIR}/application/terminal")
     endif()
 
     install(TARGETS cnetd cnet RUNTIME DESTINATION bin)
@@ -453,7 +453,7 @@ if(CNET_BUILD_TESTS AND TARGET unity)
             cnet_add_unit_test(terminal test/unit/test_terminal.c)
             add_dependencies(cnet_test_terminal cnetd cnet_terminal cnet_plugin_gpio)
             target_include_directories(cnet_test_terminal PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/application/terminal
+                ${CMAKE_CURRENT_SOURCE_DIR}/../application/terminal
             )
             target_link_libraries(cnet_test_terminal PRIVATE cnet_terminal_backend)
             target_compile_definitions(cnet_test_terminal PRIVATE

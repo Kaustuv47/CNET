@@ -10,10 +10,10 @@ Schema-driven interactive terminal application built on CNET's shared `backend/`
 
 ## Build & Global Install
 
-Build via the root `FULL` CMake build (no separate build directory needed):
+Build via the `daemon/` `FULL` CMake build (no separate build directory needed):
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cmake -S . -B build/macos -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cmake -S daemon -B build/macos -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cmake --build build/macos --target cnet_terminal
 cmake --install build/macos --prefix "$HOME/.local"
 ```

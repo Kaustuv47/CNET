@@ -6,7 +6,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_C_STANDARD_REQUIRED ON)
     set(CMAKE_C_EXTENSIONS OFF)
 
-    set(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    set(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../daemon")
     set(_TERM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion -Wmissing-prototypes -Werror)
 
     add_library(cnet_terminal_backend STATIC
@@ -32,7 +32,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(cnet_terminal PRIVATE cnet_terminal_backend)
     install(TARGETS cnet_terminal RUNTIME DESTINATION bin)
 else()
-    get_filename_component(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+    get_filename_component(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../daemon" ABSOLUTE)
     add_library(cnet_terminal_backend STATIC
         term_backend.c
         ${_CNET_ROOT}/backend/src/cnet_sig.c
