@@ -6,13 +6,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_C_STANDARD_REQUIRED ON)
     set(CMAKE_C_EXTENSIONS OFF)
 
-    set(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../daemon")
+    set(_CNET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
     set(_TERM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion -Wmissing-prototypes -Werror)
-    include("${_CNET_ROOT}/backend/sources.cmake")
+    include("${_CNET_ROOT}/core/sources.cmake")
 
     add_library(cnet_terminal_backend STATIC
         term_backend.c
-        ${_CNET_ROOT}/devices/macos/backend/libcnet/libcnet.c
+        ${_CNET_ROOT}/daemon/macos/libcnet/libcnet.c
         ${CNET_BACKEND_CODEC_SRCS}
     )
     target_include_directories(cnet_terminal_backend PUBLIC

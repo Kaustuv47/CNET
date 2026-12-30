@@ -1,6 +1,6 @@
 # CNET Universal Terminal (`cnet_terminal`)
 
-Schema-driven interactive terminal application built on CNET's shared `backend/` codecs (`cnet_cbor`, `cnet_sig`, `cnet_status`) and `libcnet` client library. It is **not hardcoded to any single device or plugin**: every device, capability, instance range, operation parameter type, return type, attribute, and event is discovered dynamically at runtime from the peer's exchanged CNET descriptors (`OFFER` / `UPDATE`).
+Schema-driven interactive terminal application built on CNET's shared `core/` codecs (`cnet_cbor`, `cnet_sig`, `cnet_status`) and `libcnet` client library. It is **not hardcoded to any single device or plugin**: every device, capability, instance range, operation parameter type, return type, attribute, and event is discovered dynamically at runtime from the peer's exchanged CNET descriptors (`OFFER` / `UPDATE`).
 
 1. **Discover** the local `cnetd` host daemon and all connected CNET devices (`peers`, any platform/profile).
 2. **Inspect capabilities & live values** exported by each peer (`abilities`, arbitrary instances, op/event schemas, static attributes, and automatic live readback for parameterless read/status ops).

@@ -48,10 +48,10 @@ Makefile
 .DS_Store
 
 # ESP-IDF generated config & managed components (avoid committing Wi-Fi secrets)
-daemon/devices/esp32/examples/*/sdkconfig
-daemon/devices/esp32/examples/*/sdkconfig.old
-daemon/devices/esp32/examples/*/managed_components/
-daemon/devices/esp32/examples/*/dependencies.lock
+daemon/esp32/*/sdkconfig
+daemon/esp32/*/sdkconfig.old
+daemon/esp32/*/managed_components/
+daemon/esp32/*/dependencies.lock
 .cache/
-daemon/devices/esp32/examples/*/.cache/
+daemon/esp32/*/.cache/
 
