@@ -38,26 +38,26 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer sh daemon/tools/check_h
 
 ### 2. Build & Test Both Profiles (`FULL` and `LITE` with ASan + UBSan)
 ```sh
-cmake -S daemon -B build/wp04_full -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
+cmake -S . -B build/wp04_full -G Ninja -DCNET_PROFILE=FULL -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp04_full
 ctest --test-dir build/wp04_full --output-on-failure
 
-cmake -S daemon -B build/wp04_lite -G Ninja -DCNET_PROFILE=LITE -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
+cmake -S . -B build/wp04_lite -G Ninja -DCNET_PROFILE=LITE -DCNET_SANITIZE=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp04_lite
 ctest --test-dir build/wp04_lite --output-on-failure
 ```
-*(Or run `sh daemon/scripts/ci.sh` to execute header checks and both CI profiles sequentially.)*
+*(Run from the monorepo root, or pass `-S daemon` to build `daemon/` standalone. Run `sh daemon/scripts/ci.sh` to execute headers + vectors, FULL, LITE, TSan, standalone `application/terminal`, and optional ESP32 build.)*
 
 ### 3. ThreadSanitizer (TSan) Verification
 ```sh
-cmake -S daemon -B build/wp08_tsan -G Ninja -DCNET_PROFILE=FULL -DCNET_TSAN=ON -DCNET_BUILD_TESTS=ON
+cmake -S . -B build/wp08_tsan -G Ninja -DCNET_PROFILE=FULL -DCNET_TSAN=ON -DCNET_BUILD_TESTS=ON
 cmake --build build/wp08_tsan
 ctest --test-dir build/wp08_tsan -R "pool|pal|host_threads|wifi" --output-on-failure
 ```
 
 ### 4. Fuzzing (`clang` with libFuzzer)
 ```sh
-cmake -S daemon -B build/fuzz -G Ninja -DCMAKE_TOOLCHAIN_FILE=daemon/cmake/toolchains/clang_fuzz.cmake -DCNET_PROFILE=FULL -DCNET_BUILD_FUZZ=ON
+cmake -S . -B build/fuzz -G Ninja -DCMAKE_TOOLCHAIN_FILE=daemon/cmake/toolchains/clang_fuzz.cmake -DCNET_PROFILE=FULL -DCNET_BUILD_FUZZ=ON
 cmake --build build/fuzz
 ./build/fuzz/fuzz_cbor -max_total_time=10
 ./build/fuzz/fuzz_frame_rx -max_total_time=10
