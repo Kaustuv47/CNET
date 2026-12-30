@@ -107,23 +107,23 @@ roots = "shared=/tmp/cnet_shared"
 
 Start the daemon:
 ```sh
-./build/wp04_full/cnetd --config /path/to/config.ini --foreground
+./build/wp04_full/daemon/cnetd --config /path/to/config.ini --foreground
 ```
 
 A macOS `launchd` service definition is included at `daemon/macos/packaging/com.cnet.daemon.plist`.
 
 CLI commands:
 ```sh
-./build/wp04_full/cnet status
-./build/wp04_full/cnet peers
-./build/wp04_full/cnet abilities esp32-a1b2
-./build/wp04_full/cnet instances esp32-a1b2
-./build/wp04_full/cnet describe esp32-a1b2 cnet.gpio
-./build/wp04_full/cnet call esp32-a1b2 gpio/2 write level=1 hold_ms=500
-./build/wp04_full/cnet call esp32-a1b2 gpio/2 read
-./build/wp04_full/cnet watch esp32-a1b2 gpio/2 event=edge
-./build/wp04_full/cnet plugins
-./build/wp04_full/cnet shutdown
+./build/wp04_full/daemon/cnet status
+./build/wp04_full/daemon/cnet peers
+./build/wp04_full/daemon/cnet abilities esp32-a1b2
+./build/wp04_full/daemon/cnet instances esp32-a1b2
+./build/wp04_full/daemon/cnet describe esp32-a1b2 cnet.gpio
+./build/wp04_full/daemon/cnet call esp32-a1b2 gpio/2 write level=1 hold_ms=500
+./build/wp04_full/daemon/cnet call esp32-a1b2 gpio/2 read
+./build/wp04_full/daemon/cnet watch esp32-a1b2 gpio/2 event=edge
+./build/wp04_full/daemon/cnet plugins
+./build/wp04_full/daemon/cnet shutdown
 ```
 
 ---

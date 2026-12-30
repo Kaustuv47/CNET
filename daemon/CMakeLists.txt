@@ -61,6 +61,7 @@ if(CNET_BUILD_TESTS AND EXISTS "${_MONO_ROOT}/third_party/unity/src/unity.c")
         UNITY_INCLUDE_DOUBLE
     )
     target_compile_options(unity PRIVATE -w)
+    set_target_properties(unity PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/third_party")
 endif()
 
 # ---- Third-party: mbedTLS (if vendored) ----
@@ -68,7 +69,7 @@ if(EXISTS "${_MONO_ROOT}/third_party/mbedtls/CMakeLists.txt")
     set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
     set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
-    add_subdirectory("${_MONO_ROOT}/third_party/mbedtls" "${CMAKE_BINARY_DIR}/mbedtls" EXCLUDE_FROM_ALL)
+    add_subdirectory("${_MONO_ROOT}/third_party/mbedtls" "${CMAKE_BINARY_DIR}/third_party/mbedtls" EXCLUDE_FROM_ALL)
     if(TARGET mbedcrypto)
         target_compile_options(mbedcrypto PRIVATE -w)
     endif()
@@ -94,6 +95,7 @@ add_library(cnet_core STATIC
     ${CNET_CORE_COMMON_SOURCES}
     ${CNET_MACOS_PAL_SOURCES}
 )
+set_target_properties(cnet_core PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/daemon")
 target_include_directories(cnet_core PUBLIC ${CNET_BACKEND_INCLUDE})
 target_compile_definitions(cnet_core PUBLIC ${CNET_PROFILE_DEF})
 target_compile_options(cnet_core PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -107,6 +109,7 @@ add_library(cnet_sim STATIC
     ${CNET_CORE_COMMON_SOURCES}
     ${CNET_SIM_PAL_SOURCES}
 )
+set_target_properties(cnet_sim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/core")
 target_include_directories(cnet_sim PUBLIC
     ${CNET_BACKEND_INCLUDE}
     ${CNET_SIM_INCLUDE}
@@ -120,7 +123,14 @@ if(TARGET mbedcrypto)
 endif()
 
 # ---- macOS Plugins (com: wifi, serial, bluetooth; app: fs, gpio, testfix) ----
+set(CNET_OUT_DAEMON "${CMAKE_BINARY_DIR}/daemon")
+set(CNET_OUT_PLUG_COM "${CMAKE_BINARY_DIR}/plugins/com")
+set(CNET_OUT_PLUG_APP "${CMAKE_BINARY_DIR}/plugins/app")
+set(CNET_OUT_TEST "${CMAKE_BINARY_DIR}/test")
+set(CNET_OUT_FUZZ "${CMAKE_BINARY_DIR}/test/fuzz")
+
 add_library(cnet_plugin_testfix_static STATIC ../plugins/macos/app/testfix/testfix.c)
+set_target_properties(cnet_plugin_testfix_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}")
 target_include_directories(cnet_plugin_testfix_static PUBLIC
     ${CNET_BACKEND_INCLUDE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/macos/app/testfix
@@ -134,6 +144,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     set_target_properties(cnet_plugin_testfix PROPERTIES
         PREFIX ""
         OUTPUT_NAME "cnet_testfix"
+        LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}"
     )
     target_include_directories(cnet_plugin_testfix PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_testfix PRIVATE ${CNET_PROFILE_DEF})
@@ -146,6 +157,7 @@ add_library(cnet_plugin_wifi_static STATIC
     ../plugins/macos/com/wifi/wifi_tcp.c
     ../plugins/macos/com/wifi/wifi_mdns_macos.c
 )
+set_target_properties(cnet_plugin_wifi_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}")
 target_include_directories(cnet_plugin_wifi_static PUBLIC
     ${CNET_BACKEND_INCLUDE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/macos/com/wifi
@@ -164,6 +176,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     set_target_properties(cnet_plugin_wifi PROPERTIES
         PREFIX ""
         OUTPUT_NAME "cnet_wifi"
+        LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}"
     )
     target_include_directories(cnet_plugin_wifi PRIVATE
         ${CNET_BACKEND_INCLUDE}
@@ -181,6 +194,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     set_target_properties(cnet_plugin_serial PROPERTIES
         PREFIX ""
         OUTPUT_NAME "cnet_serial"
+        LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}"
     )
     target_include_directories(cnet_plugin_serial PRIVATE
         ${CNET_BACKEND_INCLUDE}
@@ -195,7 +209,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     add_library(libcnet_static STATIC
         macos/libcnet/libcnet.c
     )
-    set_target_properties(libcnet_static PROPERTIES OUTPUT_NAME "cnet")
+    set_target_properties(libcnet_static PROPERTIES OUTPUT_NAME "cnet" ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_DAEMON}")
     target_include_directories(libcnet_static PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(libcnet_static PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(libcnet_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -205,7 +219,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     add_library(libcnet SHARED
         macos/libcnet/libcnet.c
     )
-    set_target_properties(libcnet PROPERTIES OUTPUT_NAME "cnet")
+    set_target_properties(libcnet PROPERTIES OUTPUT_NAME "cnet" LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_DAEMON}")
     target_include_directories(libcnet PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(libcnet PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(libcnet PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -217,6 +231,7 @@ if(CNET_PROFILE STREQUAL "FULL")
         macos/cnetd/cnetd_ctrl.c
         macos/cnetd/cnetd_cfg.c
     )
+    set_target_properties(cnetd PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_DAEMON}")
     target_include_directories(cnetd PRIVATE
         ${CNET_BACKEND_INCLUDE}
         ${CMAKE_CURRENT_SOURCE_DIR}/macos/cnetd
@@ -234,6 +249,7 @@ if(CNET_PROFILE STREQUAL "FULL")
     add_executable(cnet
         macos/cnet-cli/cnet_cli.c
     )
+    set_target_properties(cnet PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_DAEMON}")
     target_include_directories(cnet PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(cnet PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -242,20 +258,21 @@ if(CNET_PROFILE STREQUAL "FULL")
 
     # ---- fs plugin (FULL) ----
     add_library(cnet_plugin_fs_static STATIC ../plugins/macos/app/fs/fs_plugin.c)
+    set_target_properties(cnet_plugin_fs_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}")
     target_include_directories(cnet_plugin_fs_static PUBLIC ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_fs_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
     target_compile_options(cnet_plugin_fs_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_fs_static PUBLIC ${CNET_SANITIZE_FLAGS})
 
     add_library(cnet_plugin_fs MODULE ../plugins/macos/app/fs/fs_plugin.c)
-    set_target_properties(cnet_plugin_fs PROPERTIES PREFIX "" OUTPUT_NAME "cnet_fs")
+    set_target_properties(cnet_plugin_fs PROPERTIES PREFIX "" OUTPUT_NAME "cnet_fs" LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}")
     target_include_directories(cnet_plugin_fs PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_fs PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(cnet_plugin_fs PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
     target_link_options(cnet_plugin_fs PRIVATE ${CNET_SANITIZE_FLAGS})
 
     add_library(cnet_plugin_gpio MODULE ../plugins/macos/app/gpio/gpio_plugin.c)
-    set_target_properties(cnet_plugin_gpio PROPERTIES PREFIX "" OUTPUT_NAME "cnet_gpio")
+    set_target_properties(cnet_plugin_gpio PROPERTIES PREFIX "" OUTPUT_NAME "cnet_gpio" LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}")
     target_include_directories(cnet_plugin_gpio PRIVATE ${CNET_BACKEND_INCLUDE})
     target_compile_definitions(cnet_plugin_gpio PRIVATE ${CNET_PROFILE_DEF})
     target_compile_options(cnet_plugin_gpio PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -274,7 +291,7 @@ if(CNET_PROFILE STREQUAL "FULL")
         ../plugins/macos/com/bluetooth/bluetooth_plugin.c
         ${CNET_BT_MAC_SRCS}
     )
-    set_target_properties(cnet_plugin_bluetooth PROPERTIES PREFIX "" OUTPUT_NAME "cnet_bluetooth")
+    set_target_properties(cnet_plugin_bluetooth PROPERTIES PREFIX "" OUTPUT_NAME "cnet_bluetooth" LIBRARY_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}")
     target_include_directories(cnet_plugin_bluetooth PRIVATE
         ${CNET_BACKEND_INCLUDE}
         ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/shared
@@ -304,6 +321,7 @@ if(CNET_PROFILE STREQUAL "FULL")
 endif()
 
 add_library(cnet_plugin_gpio_static STATIC ../plugins/macos/app/gpio/gpio_plugin.c)
+set_target_properties(cnet_plugin_gpio_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_APP}")
 target_include_directories(cnet_plugin_gpio_static PUBLIC ${CNET_BACKEND_INCLUDE})
 target_compile_definitions(cnet_plugin_gpio_static PUBLIC ${CNET_PROFILE_DEF} CNET_BUILD_STATIC)
 target_compile_options(cnet_plugin_gpio_static PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -313,6 +331,7 @@ add_library(cnet_plugin_bluetooth_static STATIC
     ../plugins/macos/com/bluetooth/bluetooth_plugin.c
     $<$<BOOL:${APPLE}>:../plugins/macos/com/bluetooth/ble_macos.m>
 )
+set_target_properties(cnet_plugin_bluetooth_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}")
 if(APPLE)
     set_source_files_properties(../plugins/macos/com/bluetooth/ble_macos.m PROPERTIES
         COMPILE_OPTIONS "-fobjc-arc;-Wall;-Wextra;-Werror"
@@ -337,6 +356,7 @@ add_library(cnet_plugin_serial_static STATIC
     ../plugins/macos/com/serial/serial_plugin.c
     ../plugins/shared/cnet_serial_proto.c
 )
+set_target_properties(cnet_plugin_serial_static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_PLUG_COM}")
 target_include_directories(cnet_plugin_serial_static PUBLIC
     ${CNET_BACKEND_INCLUDE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/shared
@@ -351,6 +371,7 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     add_library(cnet_golden STATIC
         ${_MONO_ROOT}/test/golden/golden.c
     )
+    set_target_properties(cnet_golden PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CNET_OUT_TEST}")
     target_include_directories(cnet_golden PUBLIC
         ${_MONO_ROOT}/test/golden
     )
@@ -363,6 +384,7 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     function(cnet_add_unit_test TEST_NAME SRC_FILE)
         set(_tgt "cnet_test_${TEST_NAME}")
         add_executable(${_tgt} ${SRC_FILE})
+        set_target_properties(${_tgt} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_TEST}")
         target_include_directories(${_tgt} PRIVATE ${CNET_BACKEND_INCLUDE})
         target_compile_definitions(${_tgt} PRIVATE ${CNET_PROFILE_DEF})
         target_compile_options(${_tgt} PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -374,6 +396,7 @@ if(CNET_BUILD_TESTS AND TARGET unity)
     function(cnet_add_sim_test TEST_NAME SRC_FILE)
         set(_tgt "cnet_test_${TEST_NAME}")
         add_executable(${_tgt} ${SRC_FILE})
+        set_target_properties(${_tgt} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_TEST}")
         target_include_directories(${_tgt} PRIVATE ${CNET_BACKEND_INCLUDE} ${CNET_SIM_INCLUDE})
         target_compile_definitions(${_tgt} PRIVATE ${CNET_PROFILE_DEF})
         target_compile_options(${_tgt} PRIVATE ${CNET_WARN_FLAGS} ${CNET_SANITIZE_FLAGS})
@@ -448,6 +471,7 @@ endif()
 if(CNET_BUILD_FUZZ)
     function(cnet_add_fuzz_target TARGET_NAME SRC_FILE)
         add_executable(${TARGET_NAME} ${SRC_FILE})
+        set_target_properties(${TARGET_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_FUZZ}")
         target_include_directories(${TARGET_NAME} PRIVATE ${CNET_BACKEND_INCLUDE})
         target_compile_definitions(${TARGET_NAME} PRIVATE ${CNET_PROFILE_DEF})
         target_compile_options(${TARGET_NAME} PRIVATE ${CNET_WARN_FLAGS} -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g)
@@ -461,6 +485,7 @@ if(CNET_BUILD_FUZZ)
     cnet_add_fuzz_target(fuzz_wire_dec ${_MONO_ROOT}/test/fuzz/fuzz_wire_dec.c)
 
     add_executable(fuzz_session_rx ${_MONO_ROOT}/test/fuzz/fuzz_session_rx.c)
+    set_target_properties(fuzz_session_rx PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_FUZZ}")
     target_include_directories(fuzz_session_rx PRIVATE
         ${CNET_BACKEND_INCLUDE}
         ${CNET_SIM_INCLUDE}
@@ -477,6 +502,7 @@ if(CNET_BUILD_FUZZ)
             macos/cnetd/cnetd_cfg.c
             macos/libcnet/libcnet.c
         )
+        set_target_properties(fuzz_control PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CNET_OUT_FUZZ}")
         target_include_directories(fuzz_control PRIVATE
             ${CNET_BACKEND_INCLUDE}
             ${CMAKE_CURRENT_SOURCE_DIR}/macos/cnetd

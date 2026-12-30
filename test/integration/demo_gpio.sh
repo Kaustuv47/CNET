@@ -42,8 +42,16 @@ if [ "$MODE" = "auto" ]; then
     MODE="local"
 fi
 
-CNET_CLI="${BUILD_DIR}/cnet"
-CNETD_BIN="${BUILD_DIR}/cnetd"
+if [ -x "${BUILD_DIR}/daemon/cnet" ]; then
+    CNET_CLI="${BUILD_DIR}/daemon/cnet"
+else
+    CNET_CLI="${BUILD_DIR}/cnet"
+fi
+if [ -x "${BUILD_DIR}/daemon/cnetd" ]; then
+    CNETD_BIN="${BUILD_DIR}/daemon/cnetd"
+else
+    CNETD_BIN="${BUILD_DIR}/cnetd"
+fi
 
 if [ ! -x "$CNET_CLI" ]; then
     echo "error: CLI binary not found at $CNET_CLI (build FULL profile first)" >&2
@@ -100,10 +108,13 @@ fi
 find_plugin() {
     name="$1"
     for ext in so dylib; do
-        if [ -f "${BUILD_DIR}/cnet_${name}.${ext}" ]; then
-            echo "${BUILD_DIR}/cnet_${name}.${ext}"
-            return 0
-        fi
+        for sub in plugins/app plugins/com ""; do
+            cand="${BUILD_DIR}${sub:+/$sub}/cnet_${name}.${ext}"
+            if [ -f "$cand" ]; then
+                echo "$cand"
+                return 0
+            fi
+        done
     done
     return 1
 }

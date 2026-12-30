@@ -48,9 +48,10 @@ def parse_json_line(out: str):
 
 def find_module(build_dir: Path, name: str) -> Path:
     for ext in ("so", "dylib"):
-        p = build_dir / f"cnet_{name}.{ext}"
-        if p.is_file():
-            return p
+        for sub in ("plugins/com", "plugins/app", ""):
+            p = (build_dir / sub if sub else build_dir) / f"cnet_{name}.{ext}"
+            if p.is_file():
+                return p
     raise FileNotFoundError(f"cnet_{name}.so/.dylib not found in {build_dir}")
 
 
@@ -756,8 +757,11 @@ def main() -> int:
     ap.add_argument("--skip-failover", action="store_true")
     args = ap.parse_args()
 
-    cnetd = args.build / "cnetd"
-    cnet = args.build / "cnet"
+    cnetd = args.build / "daemon" / "cnetd"
+    cnet = args.build / "daemon" / "cnet"
+    if not (cnetd.is_file() and cnet.is_file()):
+        cnetd = args.build / "cnetd"
+        cnet = args.build / "cnet"
     if not (cnetd.is_file() and cnet.is_file()):
         print(f"error: cnetd/cnet not found in {args.build}", file=sys.stderr)
         return 1

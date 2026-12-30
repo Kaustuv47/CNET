@@ -25,6 +25,14 @@ ctest --test-dir build/macos --output-on-failure
 sh scripts/ci.sh
 ```
 
+A root build mirrors repository folders under `build/<cfg>/`:
+- `core/` — `libcnet_backend_codecs.a`, `libcnet_sim.a`
+- `daemon/` — `cnetd`, `cnet`, `libcnet.{a,dylib}`, `libcnet_core.a`
+- `plugins/{com,app}/` — `cnet_*.so` and `libcnet_plugin_*_static.a`
+- `application/terminal/` — `cnet_terminal`, `libcnet_terminal_backend.a`
+- `test/` — `cnet_test_*`, `libcnet_golden.a` (`test/fuzz/` for fuzz targets)
+- `third_party/` — `mbedtls/`, `libunity.a`
+
 Individual subprojects also remain buildable standalone:
 - `cmake -S core -B build/core -DCNET_PROFILE=FULL` (or `LITE`)
 - `cmake -S daemon -B build/daemon ...`

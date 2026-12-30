@@ -44,9 +44,6 @@ else()
     target_link_libraries(cnet_terminal_backend PUBLIC libcnet_static)
 
     add_executable(cnet_terminal main.c)
-    set_target_properties(cnet_terminal PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-    )
     target_include_directories(cnet_terminal PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CNET_BACKEND_INCLUDE}
